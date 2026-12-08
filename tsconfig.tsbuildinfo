@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/components/tacticalcanvas.tsx","./src/engine/analytics.ts","./src/engine/gridparser.ts","./src/engine/maps.ts","./src/engine/raycast.ts"],"version":"5.9.3"}
