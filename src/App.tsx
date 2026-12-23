@@ -1,805 +1,596 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { ClipboardCopy, Crosshair, FolderOpen, Printer, Radar, ShieldAlert, Users } from 'lucide-react';
+import type { DataIndex, SeriesFile, Side } from './data/types';
+import { folderSource, loadSeries, serverSource, type DataSource } from './data/load';
+import { MapView, type MapDot, type MapMarker } from './components/MapView';
+import { EvidenceList } from './components/Evidence';
+import { abilityName, agentName, type AbilityCategory } from './engine/abilities';
 import {
-  Activity,
-  AlertTriangle,
-  CheckCircle2,
-  ClipboardCopy,
-  Crosshair,
-  Download,
-  Eye,
-  FileCode2,
-  Flame,
-  Layers,
-  Pause,
-  Play,
-  Radar,
-  ShieldAlert,
-  Sparkles,
-  Target,
-  Trash2,
-  Upload,
-  Zap
-} from 'lucide-react';
-import { TACTICAL_MAPS, type Point } from './engine/maps';
-import { BUILTIN_MATCHES, parseGridJsonl, type ScoutMatch } from './engine/gridParser';
-import {
-  evaluateCounterStratImpact,
-  type SightlineCone,
-  type SmokeOccluder
-} from './engine/raycast';
-import {
-  buildOperatorProfile,
-  detectUtilityWaste,
-  generateCoachPlaybookMarkdown,
-  predictOperatorBuy
-} from './engine/analytics';
-import { TacticalCanvas, type SandboxTool } from './components/TacticalCanvas';
+  clockLabel,
+  collectRounds,
+  operatorProfile,
+  pct,
+  utilitySpots,
+  type Finding,
+  type UtilitySpot
+} from './engine/scout';
+import { describePlace, operatorFindings, titleCase, utilityFindings, type PlaceContext } from './engine/report';
 
-const SAMPLE_GRID_JSONL = [
-  JSON.stringify({
-    map: 'Ascent',
-    events: [
-      { type: 'player-bought-item', round: 3, t: 4, player: 'Oxy-Op', agent: 'Jett', weapon: 'Operator', x: 785, y: 350, aimDeg: 88, bank: 5200, team: 'VCT Challenger' },
-      { type: 'player-used-ability', round: 3, t: 7, player: 'ControllerA', agent: 'Omen', ability: 'Dark Cover', x: 790, y: 486 },
-      { type: 'player-used-ability', round: 3, t: 9, player: 'ControllerB', agent: 'Omen', ability: 'Dark Cover Overlap', x: 805, y: 495 },
-      { type: 'player-killed-player', round: 3, t: 11, player: 'Oxy-Op', agent: 'Jett', weapon: 'Operator', x: 785, y: 350 }
-    ]
-  }),
-  JSON.stringify({
-    map: 'Ascent',
-    events: [
-      { type: 'player-bought-item', round: 6, t: 5, player: 'Oxy-Op', agent: 'Jett', weapon: 'Operator', x: 498, y: 325, aimDeg: 108, bank: 5600, team: 'VCT Challenger' },
-      { type: 'player-used-ability', round: 6, t: 8, player: 'InitiatorA', agent: 'Sova', ability: 'Recon Bolt', x: 430, y: 540 }
-    ]
-  })
-].join('\n');
+type Tab = 'utility' | 'operator' | 'report';
+type SideChoice = Side | 'both';
+type Lens = 'placeable' | 'recon' | 'cast-from';
 
-type RightTab = 'counter' | 'audit' | 'playbook';
+const LENS: Record<Lens, { label: string; cats: AbilityCategory[]; color: string; note: string }> = {
+  placeable: {
+    label: 'Placeable setups',
+    cats: ['placeable'],
+    color: '#a78bfa',
+    note: 'Trapwires, alarm bots, turrets, Vyse and Deadlock walls, Chamber trips. Set down by the caster, so the cast spot is where the utility sits.'
+  },
+  recon: {
+    label: 'Recon',
+    cats: ['recon'],
+    color: '#34d399',
+    note: 'Recon bolts, drones, Fade and Skye info. The spot is where the info was gathered from.'
+  },
+  'cast-from': {
+    label: 'Smokes, flashes, stalls (cast from)',
+    cats: ['smoke', 'flash', 'stall'],
+    color: '#fbbf24',
+    note: 'GRID does not record where these land. The spots show where they were cast from, never where they landed.'
+  }
+};
+
+function leagueOf(events: string[]): string {
+  const e = events[events.length - 1] ?? '';
+  if (e.startsWith('Game Changers')) return 'GC ' + e.split(' ')[2];
+  if (e.startsWith('VCT Americas')) return 'VCT Americas';
+  if (e.startsWith('VALORANT Masters')) return 'Masters';
+  return e.split(' - ')[0];
+}
+
+const WINDOW_COLORS = ['#f43f5e', '#f59e0b', '#60a5fa'];
+const FULL_BUY = 20000;
 
 export function App() {
-  const [matches, setMatches] = useState<ScoutMatch[]>(BUILTIN_MATCHES);
-  const [selectedMatchId, setSelectedMatchId] = useState<string>(BUILTIN_MATCHES[0].id);
-  const [selectedRoundIdx, setSelectedRoundIdx] = useState<number>(0);
-
-  const [currentTime, setCurrentTime] = useState<number>(8);
-  const [isPlaying, setIsPlaying] = useState<boolean>(false);
-  const [playSpeed, setPlaySpeed] = useState<1 | 2>(1);
-
-  const [activeTool, setActiveTool] = useState<SandboxTool>('smoke');
-  const [cloud9Utility, setCloud9Utility] = useState<SmokeOccluder[]>([]);
-  const [customOpProbe, setCustomOpProbe] = useState<{ origin: Point; aimDeg: number } | null>(null);
-
-  const [showRaycast, setShowRaycast] = useState<boolean>(true);
-  const [showGhostTrails, setShowGhostTrails] = useState<boolean>(true);
-  const [showEnemyUtil, setShowEnemyUtil] = useState<boolean>(true);
-  const [showCallouts, setShowCallouts] = useState<boolean>(true);
-
-  const [rightTab, setRightTab] = useState<RightTab>('counter');
-  const [simBank, setSimBank] = useState<number>(5200);
-  const [copiedPlaybook, setCopiedPlaybook] = useState<boolean>(false);
-  const [uploadNotice, setUploadNotice] = useState<string | null>(null);
-
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  const match = useMemo(
-    () => matches.find((m) => m.id === selectedMatchId) ?? matches[0],
-    [matches, selectedMatchId]
-  );
-  const map = TACTICAL_MAPS[match.mapId];
-  const round = match.rounds[Math.min(selectedRoundIdx, match.rounds.length - 1)] ?? match.rounds[0];
-
-  // Auto-playback timer
-  useEffect(() => {
-    if (!isPlaying) return;
-    const id = window.setInterval(() => {
-      setCurrentTime((prev) => (prev >= 95 ? 0 : Number((prev + 0.5 * playSpeed).toFixed(1))));
-    }, 100);
-    return () => window.clearInterval(id);
-  }, [isPlaying, playSpeed]);
-
-  const opCone: SightlineCone | null = useMemo(() => {
-    if (customOpProbe) {
-      return {
-        origin: customOpProbe.origin,
-        aimAngleRad: (customOpProbe.aimDeg * Math.PI) / 180,
-        fovRad: (44 * Math.PI) / 180,
-        maxRange: 560
-      };
+  const [source, setSource] = useState<DataSource>(() => serverSource());
+  const [index, setIndex] = useState<DataIndex | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [teamId, setTeamId] = useState<string>('');
+  const [files, setFiles] = useState<SeriesFile[]>([]);
+  const [loaded, setLoaded] = useState<{ done: number; total: number }>({ done: 0, total: 0 });
+  const [map, setMap] = useState<string>('');
+  const [side, setSide] = useState<SideChoice>('defender');
+  const [fullBuy, setFullBuy] = useState(false);
+  const [recent, setRecent] = useState<'all' | '2026'>('all');
+  const [tab, setTab] = useState<Tab>('utility');
+  const [lens, setLens] = useState<Lens>('placeable');
+  const [selected, setSelected] = useState<string | null>(null);
+  const [siteNames, setSiteNames] = useState<Record<string, Record<string, string>>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('sightline.siteNames') ?? '{}');
+    } catch {
+      return {};
     }
-    if (!round.operatorSetup) return null;
-    return {
-      origin: { x: round.operatorSetup.x, y: round.operatorSetup.y },
-      aimAngleRad: (round.operatorSetup.aimDeg * Math.PI) / 180,
-      fovRad: (round.operatorSetup.fovDeg * Math.PI) / 180,
-      maxRange: 560
-    };
-  }, [customOpProbe, round]);
+  });
 
-  const enemySmokes: SmokeOccluder[] = useMemo(
+  useEffect(() => {
+    setError(null);
+    setIndex(null);
+    source
+      .index()
+      .then((idx) => {
+        setIndex(idx);
+        const c9 = idx.teams.find((t) => t.name === 'Cloud9');
+        const last = c9 && [...idx.series].reverse().find((s) => c9.id in s.teams);
+        const opp = last && Object.keys(last.teams).find((t) => t !== c9!.id);
+        setTeamId(opp ?? idx.teams[0]?.id ?? '');
+      })
+      .catch((e) => setError(String(e.message ?? e)));
+  }, [source]);
+
+  const teamName = (id: string) => index?.teams.find((t) => t.id === id)?.name ?? id;
+  const playerName = (id: string) => index?.players[id]?.name ?? id;
+
+  const teamSeries = useMemo(
     () =>
-      round.abilities
-        .filter((a) => a.kind === 'smoke' && currentTime >= a.t - 1 && currentTime <= a.t + a.durationSec + 5)
-        .map((a) => ({
-          id: a.id,
-          x: a.x,
-          y: a.y,
-          radius: a.radius,
-          owner: 'enemy',
-          kind: 'smoke',
-          label: a.ability
-        })),
-    [round, currentTime]
+      (index?.series ?? []).filter(
+        (s) => teamId in s.teams && (recent === 'all' || s.date >= '2026-01-01')
+      ),
+    [index, teamId, recent]
   );
 
-  const impact = useMemo(() => {
-    if (!opCone) return null;
-    return evaluateCounterStratImpact(opCone, map.walls, [], cloud9Utility);
-  }, [opCone, map.walls, cloud9Utility]);
-
-  const profile = useMemo(() => buildOperatorProfile(match), [match]);
-  const wasteFindings = useMemo(() => detectUtilityWaste(match), [match]);
-  const ecoPrediction = useMemo(() => predictOperatorBuy(simBank, profile), [simBank, profile]);
-
-  const playbookMd = useMemo(
-    () =>
-      generateCoachPlaybookMarkdown({
-        match,
-        profile,
-        findings: wasteFindings,
-        roundNumber: round.roundNumber,
-        impact,
-        cloud9Utility,
-        economyPrediction: ecoPrediction
-      }),
-    [match, profile, wasteFindings, round.roundNumber, impact, cloud9Utility, ecoPrediction]
-  );
-
-  const handleSelectMatch = (id: string) => {
-    setSelectedMatchId(id);
-    setSelectedRoundIdx(0);
-    setCloud9Utility([]);
-    setCustomOpProbe(null);
-    setCurrentTime(8);
-    setIsPlaying(false);
-  };
-
-  const handleSelectRound = (idx: number) => {
-    setSelectedRoundIdx(idx);
-    setCloud9Utility([]);
-    setCustomOpProbe(null);
-    const targetRound = match.rounds[idx];
-    setCurrentTime(targetRound?.operatorSetup ? Math.max(4, targetRound.operatorSetup.t + 2) : 8);
-  };
-
-  const handleMapClick = (pt: Point) => {
-    if (activeTool === 'probe') {
-      const aimDeg = opCone
-        ? Math.round((Math.atan2(500 - pt.y, 500 - pt.x) * 180) / Math.PI)
-        : 90;
-      setCustomOpProbe({ origin: pt, aimDeg });
+  useEffect(() => {
+    if (!teamSeries.length) {
+      setFiles([]);
       return;
     }
-
-    const newUtil: SmokeOccluder = {
-      id: `c9-${activeTool}-${Date.now()}`,
-      x: pt.x,
-      y: pt.y,
-      radius: activeTool === 'smoke' ? 58 : 42,
-      owner: 'cloud9',
-      kind: activeTool
+    let live = true;
+    setLoaded({ done: 0, total: teamSeries.length });
+    loadSeries(source, teamSeries.map((s) => s.id), (done) => live && setLoaded({ done, total: teamSeries.length }))
+      .then((f) => live && setFiles(f))
+      .catch((e) => live && setError(String(e.message ?? e)));
+    return () => {
+      live = false;
     };
-    setCloud9Utility((prev) => [...prev, newUtil]);
+  }, [source, teamSeries]);
+
+  const maps = useMemo(() => {
+    const count: Record<string, number> = {};
+    for (const s of teamSeries) for (const g of s.games) count[g.map] = (count[g.map] ?? 0) + 1;
+    return Object.entries(count).sort((a, b) => b[1] - a[1]);
+  }, [teamSeries]);
+
+  useEffect(() => {
+    if (maps.length && !maps.some(([m]) => m === map)) setMap(maps[0][0]);
+  }, [maps, map]);
+
+  useEffect(() => setSelected(null), [teamId, map, side, lens, fullBuy, recent, tab]);
+
+  const rounds = useMemo(
+    () =>
+      collectRounds(files, teamId, {
+        map,
+        side: side === 'both' ? undefined : side,
+        minLoadout: fullBuy ? FULL_BUY : undefined
+      }),
+    [files, teamId, map, side, fullBuy]
+  );
+  const spots = useMemo(() => utilitySpots(rounds, teamId, { categories: LENS[lens].cats }), [rounds, teamId, lens]);
+  const op = useMemo(() => operatorProfile(rounds, teamId), [rounds, teamId]);
+
+  const info = index?.maps[map];
+  const names = siteNames[map] ?? {};
+  const ctx: PlaceContext = { sites: info?.sites ?? [], spawn: info?.spawn ?? {}, siteNames: names };
+  const sideArg = side === 'both' ? undefined : side;
+  const tName = teamName(teamId);
+  const games = new Set(rounds.map((r) => r.gameId)).size;
+  const matches = new Set(rounds.map((r) => r.seriesId)).size;
+
+  const setSiteName = (id: string, value: string) => {
+    const next = { ...siteNames, [map]: { ...names, [id]: value.toUpperCase().slice(0, 2) } };
+    setSiteNames(next);
+    localStorage.setItem('sightline.siteNames', JSON.stringify(next));
   };
 
-  const handleAutoCounter = () => {
-    if (!opCone) return;
-    // Place an optimal Cloud9 choke smoke 95u directly along the Operator's aim vector + pop-flash
-    const sx = Math.max(80, Math.min(920, opCone.origin.x + Math.cos(opCone.aimAngleRad) * 95));
-    const sy = Math.max(80, Math.min(920, opCone.origin.y + Math.sin(opCone.aimAngleRad) * 95));
-    const fx = Math.max(80, Math.min(920, opCone.origin.x + Math.cos(opCone.aimAngleRad + 0.12) * 145));
-    const fy = Math.max(80, Math.min(920, opCone.origin.y + Math.sin(opCone.aimAngleRad + 0.12) * 145));
+  if (error && !index) return <NoData error={error} onFolder={(f) => setSource(folderSource(f))} />;
+  if (!index) return <Splash text="Reading the local GRID index…" />;
 
-    setCloud9Utility([
-      { id: `auto-smoke-${Date.now()}`, x: sx, y: sy, radius: 58, owner: 'cloud9', kind: 'smoke' },
-      { id: `auto-flash-${Date.now() + 1}`, x: fx, y: fy, radius: 40, owner: 'cloud9', kind: 'flash' }
-    ]);
-  };
-
-  const handleGridFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const parsed = parseGridJsonl(String(reader.result ?? ''), file.name);
-        setMatches((prev) => [parsed, ...prev]);
-        setSelectedMatchId(parsed.id);
-        setSelectedRoundIdx(0);
-        setCloud9Utility([]);
-        setCustomOpProbe(null);
-        setUploadNotice(`Loaded ${parsed.rawEventCount} GRID events across ${parsed.rounds.length} round(s) from ${file.name}`);
-      } catch (err) {
-        setUploadNotice(`GRID Parse Error: ${err instanceof Error ? err.message : 'Invalid file'}`);
-      }
-    };
-    reader.readAsText(file);
-    e.target.value = '';
-  };
-
-  const handleDownloadSampleGrid = () => {
-    const blob = new Blob([SAMPLE_GRID_JSONL], { type: 'application/x-ndjson' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'cloud9-grid-ascent-sample.jsonl';
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const handleCopyPlaybook = async () => {
-    try {
-      await navigator.clipboard.writeText(playbookMd);
-      setCopiedPlaybook(true);
-      setTimeout(() => setCopiedPlaybook(false), 2000);
-    } catch {
-      setCopiedPlaybook(false);
-    }
-  };
-
-  const handleDownloadPlaybook = () => {
-    const blob = new Blob([playbookMd], { type: 'text/markdown' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `cloud9-antistrat-${match.mapId}-r${round.roundNumber}.md`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const blindedPct = impact?.blindedPercent ?? 0;
+  const teamsForPicker = index.teams.filter((t) => t.series >= 2);
+  const c9 = index.teams.filter((t) => t.name === 'Cloud9' || t.name === 'Cloud9 GC');
 
   return (
-    <div className="min-h-screen bg-[#060A14] text-slate-100 flex flex-col">
-      {/* Top Cloud9 x JetBrains Command Header */}
-      <header className="border-b border-sky-500/20 bg-[#080E1D]/90 backdrop-blur-md px-5 py-3 flex flex-wrap items-center justify-between gap-3 sticky top-0 z-30">
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-xl c9-glow-btn flex items-center justify-center shadow-lg">
-            <Crosshair className="w-5 h-5 text-white" />
+    <div className="min-h-screen">
+      <header className="border-b border-slate-800 bg-[#070b16]/90 px-5 py-3 print:hidden">
+        <div className="mx-auto flex max-w-[1400px] flex-wrap items-center gap-x-6 gap-y-2">
+          <div className="flex items-center gap-2">
+            <Radar className="h-5 w-5 text-sky-400" />
+            <span className="text-lg font-black tracking-tight">SIGHTLINE ZERO</span>
+            <span className="hidden text-xs text-slate-400 md:inline">Opponent utility & Operator scouting from official GRID data</span>
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-lg font-black tracking-tight bg-gradient-to-r from-sky-300 via-white to-purple-300 bg-clip-text text-transparent">
-                SIGHTLINE ZERO
-              </h1>
-              <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-400/35 text-sky-300">
-                Cloud9 × JetBrains 2026
-              </span>
-              <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-purple-500/15 border border-purple-400/35 text-purple-300">
-                VALORANT / GC Tactical Raycaster
-              </span>
-            </div>
-            <p className="text-xs text-slate-400">
-              Real-Time 2D Visibility-Polygon Operator Profiler, GRID Utility Auditor &amp; Counter-Strat Sandbox
-            </p>
+          <div className="ml-auto text-xs text-slate-500">
+            {index.series.length} matches indexed · data read from your {source.label}
           </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".jsonl,.json,.ndjson,.txt"
-            onChange={handleGridFileUpload}
-            className="hidden"
-          />
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-sky-500/35 text-xs font-semibold text-sky-200 flex items-center gap-1.5 cursor-pointer"
-          >
-            <Upload className="w-3.5 h-3.5 text-sky-400" />
-            Load GRID .jsonl
-          </button>
-          <button
-            type="button"
-            onClick={handleDownloadSampleGrid}
-            className="px-3 py-1.5 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-300 flex items-center gap-1.5 cursor-pointer"
-          >
-            <FileCode2 className="w-3.5 h-3.5 text-purple-400" />
-            Sample GRID File
-          </button>
         </div>
       </header>
 
-      {uploadNotice && (
-        <div className="bg-sky-500/15 border-b border-sky-400/30 px-5 py-2 text-xs text-sky-200 flex items-center justify-between">
-          <span>{uploadNotice}</span>
-          <button type="button" onClick={() => setUploadNotice(null)} className="text-sky-300 underline cursor-pointer">
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {/* Main 3-Column Tactical Deck */}
-      <main className="flex-1 grid grid-cols-1 xl:grid-cols-[290px_minmax(0,1fr)_360px] gap-4 p-4 max-w-[1680px] w-full mx-auto">
-        {/* LEFT RAIL: Match, Rounds, Counter-Strat Sandbox Tools & Layers */}
-        <aside className="flex flex-col gap-3.5">
-          {/* Match Dataset Selector */}
-          <section className="c9-glass rounded-2xl p-3.5">
-            <div className="flex items-center justify-between mb-2">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
-                <Radar className="w-3.5 h-3.5" /> Match Intel Feed
-              </h2>
-              <span className="text-[10px] text-slate-400">{match.rawEventCount} events</span>
-            </div>
-            <div className="flex flex-col gap-1.5">
-              {matches.map((m) => {
-                const active = m.id === match.id;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => handleSelectMatch(m.id)}
-                    className={`text-left px-3 py-2 rounded-xl border transition cursor-pointer ${
-                      active
-                        ? 'bg-sky-500/15 border-sky-400/60 text-white'
-                        : 'bg-slate-900/60 border-slate-800 text-slate-300 hover:border-slate-700'
-                    }`}
-                  >
-                    <div className="text-xs font-bold flex items-center justify-between">
-                      <span>{m.mapId.toUpperCase()}</span>
-                      <span className="text-[10px] font-semibold text-sky-300">
-                        Op: {m.primaryOperator.name}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-slate-400 truncate mt-0.5">{m.title}</div>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* Round Selector */}
-          <section className="c9-glass rounded-2xl p-3.5">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300 mb-2 flex items-center gap-1.5">
-              <Activity className="w-3.5 h-3.5 text-rose-400" /> Key Operator Rounds
-            </h2>
-            <div className="grid grid-cols-2 gap-1.5">
-              {match.rounds.map((r, idx) => {
-                const active = idx === selectedRoundIdx;
-                return (
-                  <button
-                    key={r.roundNumber}
-                    type="button"
-                    onClick={() => handleSelectRound(idx)}
-                    className={`px-2.5 py-2 rounded-xl border text-left transition cursor-pointer ${
-                      active
-                        ? 'bg-rose-500/15 border-rose-400/60 text-white'
-                        : 'bg-slate-900/60 border-slate-800 text-slate-300 hover:border-slate-700'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between text-xs font-bold">
-                      <span>R{r.roundNumber}</span>
-                      <span
-                        className={`text-[9px] px-1.5 py-0.5 rounded ${
-                          r.enemySide === 'DEF' ? 'bg-sky-500/20 text-sky-300' : 'bg-amber-500/20 text-amber-300'
-                        }`}
-                      >
-                        {r.enemySide}
-                      </span>
-                    </div>
-                    <div className="text-[10px] text-slate-400 truncate mt-0.5">
-                      {r.operatorSetup?.callout ?? 'No Op'}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* Interactive Cloud9 Counter-Strat Sandbox */}
-          <section className="c9-glass rounded-2xl p-3.5">
-            <div className="flex items-center justify-between mb-2">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5" /> C9 Counter-Strat Lab
-              </h2>
-              <span className="text-[10px] font-semibold text-emerald-300">{cloud9Utility.length} active</span>
-            </div>
-
-            <div className="grid grid-cols-2 gap-1.5 mb-2.5">
-              {(
-                [
-                  { id: 'smoke', label: 'C9 Smoke', desc: 'Blocks Raycast', color: 'sky' },
-                  { id: 'flash', label: 'Pop-Flash', desc: 'LOS Blind Check', color: 'amber' },
-                  { id: 'recon', label: 'Recon Dart', desc: 'Sonar Reveal', color: 'emerald' },
-                  { id: 'probe', label: 'Move Op', desc: 'Test Angle', color: 'rose' }
-                ] as const
-              ).map((tool) => {
-                const active = activeTool === tool.id;
-                return (
-                  <button
-                    key={tool.id}
-                    type="button"
-                    onClick={() => setActiveTool(tool.id)}
-                    className={`p-2 rounded-xl border text-left transition cursor-pointer ${
-                      active
-                        ? 'bg-sky-500/20 border-sky-400 text-white shadow-[0_0_12px_rgba(0,174,239,0.25)]'
-                        : 'bg-slate-900/70 border-slate-800 text-slate-300 hover:border-slate-700'
-                    }`}
-                  >
-                    <div className="text-xs font-bold">{tool.label}</div>
-                    <div className="text-[10px] text-slate-400">{tool.desc}</div>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex gap-1.5">
-              <button
-                type="button"
-                onClick={handleAutoCounter}
-                className="flex-1 py-2 px-3 rounded-xl c9-glow-btn text-xs font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Zap className="w-3.5 h-3.5" /> Auto-Counter Op
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setCloud9Utility([]);
-                  setCustomOpProbe(null);
-                }}
-                className="p-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 cursor-pointer"
-                title="Clear sandbox"
-              >
-                <Trash2 className="w-4 h-4" />
-              </button>
-            </div>
-          </section>
-
-          {/* Tactical Overlay Toggles */}
-          <section className="c9-glass rounded-2xl p-3.5">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300 mb-2 flex items-center gap-1.5">
-              <Layers className="w-3.5 h-3.5 text-purple-400" /> Telemetry Layers
-            </h2>
-            <div className="flex flex-col gap-1.5 text-xs">
-              {[
-                { label: 'Operator Raycast Polygon', val: showRaycast, set: setShowRaycast },
-                { label: 'Multi-Round Ghost Trails', val: showGhostTrails, set: setShowGhostTrails },
-                { label: 'Enemy GRID Utility Blasts', val: showEnemyUtil, set: setShowEnemyUtil },
-                { label: 'Map Callout Labels', val: showCallouts, set: setShowCallouts }
-              ].map((item) => (
-                <label
-                  key={item.label}
-                  className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-slate-900/50 border border-slate-800/80 cursor-pointer"
-                >
-                  <span className="text-slate-300">{item.label}</span>
-                  <input
-                    type="checkbox"
-                    checked={item.val}
-                    onChange={(e) => item.set(e.target.checked)}
-                    className="accent-sky-400 w-3.5 h-3.5"
-                  />
-                </label>
+      <main className="mx-auto max-w-[1400px] space-y-4 px-5 py-4">
+        <section className="flex flex-wrap items-end gap-3 print:hidden">
+          <Field label="Scout team">
+            <select className="sel min-w-56" value={teamId} onChange={(e) => setTeamId(e.target.value)}>
+              {teamsForPicker.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name} · {leagueOf(t.events)} ({t.series})
+                </option>
               ))}
-            </div>
-          </section>
-        </aside>
-
-        {/* CENTERPIECE: 60FPS Spatial Raycast Tactical Canvas + Scrubber */}
-        <section className="flex flex-col gap-3">
-          <TacticalCanvas
-            map={map}
-            match={match}
-            round={round}
-            currentTime={currentTime}
-            activeTool={activeTool}
-            cloud9Utility={cloud9Utility}
-            opCone={opCone}
-            impact={impact}
-            showRaycast={showRaycast}
-            showGhostTrails={showGhostTrails}
-            showEnemyUtil={showEnemyUtil}
-            showCallouts={showCallouts}
-            onMapClick={handleMapClick}
-            onRemoveUtility={(id) => setCloud9Utility((prev) => prev.filter((u) => u.id !== id))}
-          />
-
-          {/* Round Playback Scrubber & Live Round Summary */}
-          <div className="c9-glass rounded-2xl p-3.5 flex flex-col gap-2.5">
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => setIsPlaying((p) => !p)}
-                className="w-9 h-9 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/50 flex items-center justify-center text-sky-300 cursor-pointer"
-              >
-                {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => setPlaySpeed((s) => (s === 1 ? 2 : 1))}
-                className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-bold text-slate-300 cursor-pointer"
-              >
-                {playSpeed}x
-              </button>
-              <div className="flex-1 flex flex-col gap-1">
-                <div className="flex justify-between text-[11px] font-semibold">
-                  <span className="text-sky-300">ROUND {round.roundNumber} TIMELINE SCRUBBER</span>
-                  <span className="font-mono text-white">
-                    0:{String(Math.floor(currentTime)).padStart(2, '0')}s / 1:35s
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={95}
-                  step={0.5}
-                  value={currentTime}
-                  onChange={(e) => setCurrentTime(Number(e.target.value))}
-                  className="w-full accent-sky-400 cursor-pointer"
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-slate-950/60 border border-slate-800 rounded-xl px-3 py-2">
-              <span className="text-slate-300">
-                <strong className="text-amber-300">Round Intel:</strong> {round.summary}
-              </span>
-              <span className="text-[11px] text-slate-400">
-                Active Enemy Smokes: <strong className="text-purple-300">{enemySmokes.length}</strong>
-              </span>
-            </div>
-          </div>
-        </section>
-
-        {/* RIGHT RAIL: Counter-Strat Impact, Operator/Utility Audit & Coach Playbook */}
-        <aside className="c9-glass rounded-2xl p-3.5 flex flex-col gap-3 max-h-[820px] overflow-y-auto">
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-950/80 border border-slate-800 text-xs font-bold">
-            {[
-              { id: 'counter', label: 'Counter-Strat' },
-              { id: 'audit', label: 'Op & Util' },
-              { id: 'playbook', label: 'Playbook' }
-            ].map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setRightTab(t.id as RightTab)}
-                className={`py-1.5 rounded-lg transition cursor-pointer ${
-                  rightTab === t.id
-                    ? 'bg-sky-500/25 text-sky-200 border border-sky-400/40'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                {t.label}
+            </select>
+          </Field>
+          <div className="flex gap-1">
+            {c9.map((t) => (
+              <button key={t.id} className={`chip ${teamId === t.id ? 'chip-on' : ''}`} onClick={() => setTeamId(t.id)} title="Run the same analysis on Cloud9's own matches">
+                <Users className="h-3.5 w-3.5" /> Self-scout {t.name}
               </button>
             ))}
           </div>
-
-          {/* TAB 1: LIVE RAYCAST COUNTER-STRAT IMPACT */}
-          {rightTab === 'counter' && (
-            <div className="flex flex-col gap-3">
-              {/* Sightline Blinded Gauge */}
-              <div className="rounded-xl p-3.5 bg-slate-950/75 border border-sky-500/25">
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
-                    <Eye className="w-3.5 h-3.5 text-sky-400" /> Op Sightline Neutralized
-                  </span>
-                  <span
-                    className={`text-2xl font-black font-mono ${
-                      blindedPct >= 65
-                        ? 'text-emerald-400'
-                        : blindedPct >= 30
-                          ? 'text-amber-300'
-                          : 'text-rose-400'
-                    }`}
-                  >
-                    {blindedPct.toFixed(1)}%
-                  </span>
-                </div>
-                <div className="w-full h-2.5 rounded-full bg-slate-800 overflow-hidden mb-2.5">
-                  <div
-                    className={`h-full transition-all duration-300 ${
-                      blindedPct >= 65
-                        ? 'bg-gradient-to-r from-sky-400 to-emerald-400'
-                        : blindedPct >= 30
-                          ? 'bg-amber-400'
-                          : 'bg-rose-500'
-                    }`}
-                    style={{ width: `${Math.min(100, blindedPct)}%` }}
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-2 text-[11px]">
-                  <div className="p-2 rounded-lg bg-slate-900/90 border border-slate-800">
-                    <div className="text-slate-400">Flash Disruption</div>
-                    <div className={`font-bold mt-0.5 ${impact?.flashDisrupted ? 'text-amber-300' : 'text-slate-500'}`}>
-                      {impact?.flashDisrupted ? '✓ DIRECT LOS BLIND' : 'Not in LOS'}
-                    </div>
-                  </div>
-                  <div className="p-2 rounded-lg bg-slate-900/90 border border-slate-800">
-                    <div className="text-slate-400">Recon Sonar Tag</div>
-                    <div className={`font-bold mt-0.5 ${impact?.reconSpotted ? 'text-emerald-300' : 'text-slate-500'}`}>
-                      {impact?.reconSpotted ? '✓ OP SPOTTED' : 'Unspotted'}
-                    </div>
-                  </div>
-                </div>
-                <p className="text-[11px] text-slate-400 mt-2.5 leading-relaxed">
-                  {blindedPct >= 65
-                    ? 'Strong counter-setup! Cloud9 utility slices the Operator corridor safely for entry duelists.'
-                    : 'Click on the crimson sightline corridor to drop a Cloud9 Smoke or press "Auto-Counter Op".'}
-                </p>
-              </div>
-
-              {/* Next-Round Economy Operator Predictor */}
-              <div className="rounded-xl p-3.5 bg-slate-950/75 border border-purple-500/25">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-bold uppercase tracking-wider text-purple-300 flex items-center gap-1.5">
-                    <Flame className="w-3.5 h-3.5" /> Economy Op-Buy Predictor
-                  </span>
-                  <span
-                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                      ecoPrediction.riskTier === 'CRITICAL'
-                        ? 'bg-rose-500/20 text-rose-300 border border-rose-400/40'
-                        : ecoPrediction.riskTier === 'ELEVATED'
-                          ? 'bg-amber-500/20 text-amber-300 border border-amber-400/40'
-                          : 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
-                    }`}
-                  >
-                    {ecoPrediction.probabilityPct}% {ecoPrediction.riskTier}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between text-xs mb-1">
-                  <span className="text-slate-400">Projected Enemy Bank ({profile.player})</span>
-                  <span className="font-mono font-bold text-white">${simBank.toLocaleString()}</span>
-                </div>
-                <input
-                  type="range"
-                  min={2400}
-                  max={7200}
-                  step={100}
-                  value={simBank}
-                  onChange={(e) => setSimBank(Number(e.target.value))}
-                  className="w-full accent-purple-400 cursor-pointer mb-2"
-                />
-                <p className="text-[11px] text-slate-300 leading-relaxed">{ecoPrediction.recommendation}</p>
-              </div>
-
-              {/* Live Polygon Area Telemetry */}
-              {impact && (
-                <div className="rounded-xl p-3 bg-slate-900/60 border border-slate-800 text-[11px] flex flex-col gap-1">
-                  <div className="font-bold text-slate-300 uppercase tracking-wider text-[10px] mb-0.5">
-                    Computational Geometry Telemetry
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Baseline Lethal Cone Area:</span>
-                    <span className="font-mono text-slate-200">{Math.round(impact.baselineArea).toLocaleString()} u²</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Post-Counter Cone Area:</span>
-                    <span className="font-mono text-sky-300">{Math.round(impact.counteredArea).toLocaleString()} u²</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Map Avg A↔B Rotation:</span>
-                    <span className="font-mono text-amber-300">{profile.avgRotationSec}s</span>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* TAB 2: OPERATOR TENDENCY PROFILER & UTILITY WASTE AUDIT */}
-          {rightTab === 'audit' && (
-            <div className="flex flex-col gap-3">
-              <div className="rounded-xl p-3.5 bg-slate-950/75 border border-rose-500/25">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-bold uppercase tracking-wider text-rose-300 flex items-center gap-1.5">
-                    <Target className="w-3.5 h-3.5" /> Operator Tendency Profile
-                  </span>
-                  <span className="text-[11px] font-bold text-white">
-                    {profile.player} ({profile.agent})
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
-                    <div className="text-[10px] text-slate-400">Op Buy (Bank ≥ $4.7k)</div>
-                    <div className="text-base font-black text-rose-400">{profile.opBuyRateWhenRichPct}%</div>
-                  </div>
-                  <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
-                    <div className="text-[10px] text-slate-400">Avg Early Peek</div>
-                    <div className="text-base font-black text-amber-300">0:0{profile.avgEarlyPeekSec}s</div>
-                  </div>
-                  <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
-                    <div className="text-[10px] text-slate-400">First-Blood Conv.</div>
-                    <div className="text-base font-black text-sky-300">{profile.firstBloodRatePct}%</div>
-                  </div>
-                  <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
-                    <div className="text-[10px] text-slate-400">Post-Shot Reposition</div>
-                    <div className="text-base font-black text-purple-300">{profile.repositionRatePct}%</div>
-                  </div>
-                </div>
-
-                <div className="mt-2.5">
-                  <div className="text-[10px] font-bold uppercase text-slate-400 mb-1">
-                    Favorite Sniper Corridors (Click to jump)
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {profile.favoriteAngles.map((a) => (
-                      <button
-                        key={a.callout}
-                        type="button"
-                        onClick={() => {
-                          const idx = match.rounds.findIndex((r) => r.roundNumber === a.roundNumber);
-                          if (idx >= 0) handleSelectRound(idx);
-                        }}
-                        className="px-2 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-400/30 text-[11px] font-semibold text-rose-200 cursor-pointer"
-                      >
-                        {a.callout} (R{a.roundNumber})
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              {/* Utility Overlap & Waste Findings */}
-              <div className="rounded-xl p-3.5 bg-slate-950/75 border border-amber-500/25">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-                    <ShieldAlert className="w-3.5 h-3.5" /> Utility Overlap &amp; Waste Audit
-                  </span>
-                  <span className="text-[10px] font-bold text-amber-200">{wasteFindings.length} findings</span>
-                </div>
-                <div className="flex flex-col gap-2">
-                  {wasteFindings.map((w) => (
-                    <button
-                      key={w.id}
-                      type="button"
-                      onClick={() => {
-                        const idx = match.rounds.findIndex((r) => r.roundNumber === w.roundNumber);
-                        if (idx >= 0) handleSelectRound(idx);
-                      }}
-                      className="text-left p-2.5 rounded-xl bg-slate-900/85 hover:bg-slate-900 border border-slate-800 hover:border-amber-400/40 transition cursor-pointer"
-                    >
-                      <div className="flex items-center gap-1.5 text-xs font-bold text-white">
-                        <AlertTriangle
-                          className={`w-3.5 h-3.5 shrink-0 ${w.severity === 'HIGH' ? 'text-rose-400' : 'text-amber-300'}`}
-                        />
-                        <span>{w.title}</span>
-                      </div>
-                      <p className="text-[11px] text-slate-400 mt-1 leading-snug">{w.detail}</p>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* TAB 3: COACH PLAYBOOK EXPORT */}
-          {rightTab === 'playbook' && (
-            <div className="flex flex-col gap-2.5">
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={handleCopyPlaybook}
-                  className="flex-1 py-2 px-3 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/50 text-xs font-bold text-sky-200 flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  {copiedPlaybook ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> : <ClipboardCopy className="w-3.5 h-3.5" />}
-                  {copiedPlaybook ? 'Copied Briefing!' : 'Copy Playbook'}
+          <Field label="Map">
+            <select className="sel" value={map} onChange={(e) => setMap(e.target.value)}>
+              {maps.map(([m, n]) => (
+                <option key={m} value={m}>
+                  {titleCase(m)} ({n} maps)
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Side">
+            <div className="flex gap-1">
+              {(['defender', 'attacker', 'both'] as SideChoice[]).map((s) => (
+                <button key={s} className={`chip ${side === s ? 'chip-on' : ''}`} onClick={() => setSide(s)}>
+                  {s === 'defender' ? 'Defence' : s === 'attacker' ? 'Attack' : 'Both'}
                 </button>
-                <button
-                  type="button"
-                  onClick={handleDownloadPlaybook}
-                  className="py-2 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-slate-200 flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" /> .MD
-                </button>
-              </div>
-              <pre className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-[11px] text-slate-300 font-mono whitespace-pre-wrap leading-relaxed max-h-[540px] overflow-y-auto">
-                {playbookMd}
-              </pre>
+              ))}
             </div>
+          </Field>
+          <Field label="Period">
+            <div className="flex gap-1">
+              <button className={`chip ${recent === 'all' ? 'chip-on' : ''}`} onClick={() => setRecent('all')}>2025-2026</button>
+              <button className={`chip ${recent === '2026' ? 'chip-on' : ''}`} onClick={() => setRecent('2026')}>2026 only</button>
+            </div>
+          </Field>
+          <label className="flex items-center gap-2 pb-1.5 text-sm text-slate-300">
+            <input type="checkbox" checked={fullBuy} onChange={(e) => setFullBuy(e.target.checked)} />
+            Full buys only
+          </label>
+        </section>
+
+        <section className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="rounded-md bg-slate-800 px-2 py-1 text-slate-200">
+            Sample: <b>{rounds.length}</b> rounds · {games} maps · {matches} matches
+          </span>
+          {loaded.done < loaded.total && (
+            <span className="text-slate-400">
+              loading matches {loaded.done}/{loaded.total}…
+            </span>
           )}
-        </aside>
+          {rounds.length > 0 && rounds.length < 24 && (
+            <span className="rounded-md bg-amber-500/15 px-2 py-1 text-amber-300">Small sample: treat every number as a hint, not a rule.</span>
+          )}
+          <nav className="ml-auto flex gap-1 print:hidden">
+            <TabButton on={tab === 'utility'} onClick={() => setTab('utility')} icon={<ShieldAlert className="h-4 w-4" />} text="Utility setups" />
+            <TabButton on={tab === 'operator'} onClick={() => setTab('operator')} icon={<Crosshair className="h-4 w-4" />} text="Operator" />
+            <TabButton on={tab === 'report'} onClick={() => setTab('report')} icon={<ClipboardCopy className="h-4 w-4" />} text="Scouting report" />
+          </nav>
+        </section>
+
+        {!info ? (
+          <Splash text="No map outline for this map yet." />
+        ) : tab === 'utility' ? (
+          <UtilityTab
+            info={info}
+            spots={spots}
+            lens={lens}
+            setLens={setLens}
+            selected={selected}
+            setSelected={setSelected}
+            ctx={ctx}
+            names={names}
+            setSiteName={setSiteName}
+            teamName={teamName}
+            playerName={playerName}
+          />
+        ) : tab === 'operator' ? (
+          <OperatorTab info={info} op={op} ctx={ctx} names={names} teamName={teamName} playerName={playerName} findings={operatorFindings(tName, map, sideArg, op, ctx, playerName)} />
+        ) : (
+          <ReportTab
+            title={`${tName} on ${titleCase(map)}${sideArg ? ` (${sideArg === 'defender' ? 'defence' : 'attack'})` : ''}`}
+            sample={`${rounds.length} rounds, ${games} maps, ${matches} matches${fullBuy ? ', full buys only' : ''}`}
+            utility={utilityFindings(tName, map, sideArg, utilitySpots(rounds, teamId, { categories: ['placeable'] }), ctx, playerName)}
+            recon={utilityFindings(tName, map, sideArg, utilitySpots(rounds, teamId, { categories: ['recon'] }), ctx, playerName, 3)}
+            operator={operatorFindings(tName, map, sideArg, op, ctx, playerName)}
+          />
+        )}
+
+        <footer className="pt-2 text-xs leading-relaxed text-slate-500">
+          Data: official GRID esports data from the Cloud9 x JetBrains hackathon repository, read from your own local copy. Nothing is uploaded.
+          Positions are the caster's position at the moment of the cast, from the ability supplement (5 samples a second; 1 a second in VCT Americas 2025). GRID does not record where
+          abilities land. Sites are found by clustering bomb plant positions; name them on the map.
+        </footer>
       </main>
     </div>
   );
 }
 
-export default App;
+function UtilityTab(props: {
+  info: NonNullable<DataIndex['maps'][string]>;
+  spots: UtilitySpot[];
+  lens: Lens;
+  setLens: (l: Lens) => void;
+  selected: string | null;
+  setSelected: (id: string | null) => void;
+  ctx: PlaceContext;
+  names: Record<string, string>;
+  setSiteName: (id: string, v: string) => void;
+  teamName: (id: string) => string;
+  playerName: (id: string) => string;
+}) {
+  const { info, spots, lens, selected, ctx } = props;
+  const top = spots.slice(0, 10);
+  const markers: MapMarker[] = top.map((s, i) => ({
+    id: String(i),
+    x: s.cluster.x,
+    y: s.cluster.y,
+    r: s.cluster.radius,
+    weight: Math.min(1, s.share),
+    label: `${abilityName(s.ability)} ${pct(s.share)}`,
+    color: LENS[lens].color
+  }));
+  const sel = selected !== null ? top[Number(selected)] : null;
+  const dots: MapDot[] = sel ? sel.cluster.items.map((e) => ({ pos: e.pos, color: '#ffffff' })) : [];
+
+  return (
+    <div className="grid gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+      <div className="space-y-2">
+        <div className="flex flex-wrap gap-1">
+          {(Object.keys(LENS) as Lens[]).map((l) => (
+            <button key={l} className={`chip ${lens === l ? 'chip-on' : ''}`} onClick={() => props.setLens(l)}>
+              <span className="inline-block h-2 w-2 rounded-full" style={{ background: LENS[l].color }} /> {LENS[l].label}
+            </button>
+          ))}
+        </div>
+        <MapView info={info} markers={markers} dots={dots} selected={selected} onSelect={props.setSelected} siteNames={props.names} />
+        <SiteNamer info={info} names={props.names} onChange={props.setSiteName} />
+        <p className="text-xs text-slate-400">{LENS[lens].note}</p>
+      </div>
+      <div className="space-y-3">
+        <div className="rounded-xl border border-slate-800 bg-slate-900/50">
+          <div className="border-b border-slate-800 px-3 py-2 text-sm font-semibold">Most repeated spots</div>
+          {top.length === 0 && <div className="px-3 py-6 text-sm text-slate-400">No spot repeats in 3 or more rounds with these filters.</div>}
+          <ol className="max-h-[430px] overflow-auto">
+            {top.map((s, i) => (
+              <li key={i}>
+                <button
+                  className={`w-full border-t border-slate-800/70 px-3 py-2 text-left hover:bg-slate-800/50 ${selected === String(i) ? 'bg-slate-800/80' : ''}`}
+                  onClick={() => props.setSelected(selected === String(i) ? null : String(i))}
+                >
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-sm font-semibold text-slate-100">
+                      {abilityName(s.ability)} <span className="font-normal text-slate-400">· {agentName(s.agent)}</span>
+                    </span>
+                    <span className="text-sm font-bold text-white">{pct(s.share)}</span>
+                  </div>
+                  <div className="mt-1 h-1.5 rounded bg-slate-800">
+                    <div className="h-1.5 rounded" style={{ width: pct(Math.min(1, s.share)), background: LENS[lens].color }} />
+                  </div>
+                  <div className="mt-1 text-xs text-slate-400">
+                    {s.cluster.rounds} of {s.agentRounds} rounds with {agentName(s.agent)} · {describePlace(s.cluster.x, s.cluster.y, ctx)} ·{' '}
+                    {s.medianT < 0 ? 'buy phase' : clockLabel(s.medianT).replace(' on the round clock', ' left')}
+                  </div>
+                </button>
+              </li>
+            ))}
+          </ol>
+        </div>
+        {sel && (
+          <EvidenceList
+            title={`${abilityName(sel.ability)} ${describePlace(sel.cluster.x, sel.cluster.y, ctx)}: the rounds behind ${pct(sel.share)}`}
+            items={sel.cluster.items}
+            teamName={props.teamName}
+            playerName={props.playerName}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function OperatorTab(props: {
+  info: NonNullable<DataIndex['maps'][string]>;
+  op: ReturnType<typeof operatorProfile>;
+  ctx: PlaceContext;
+  names: Record<string, string>;
+  teamName: (id: string) => string;
+  playerName: (id: string) => string;
+  findings: Finding[];
+}) {
+  const { op, info } = props;
+  const [win, setWin] = useState<number | null>(null);
+  const shown = op.engagements.filter((e) => {
+    if (win === null) return true;
+    const w = op.windows[win];
+    return e.t > w.from && e.t <= w.to;
+  });
+  const dots: MapDot[] = shown.map((e) => {
+    const wi = op.windows.findIndex((w) => e.t > w.from && e.t <= w.to);
+    return { pos: e.pos, color: WINDOW_COLORS[wi < 0 ? 2 : wi], hollow: e.kind === 'death' };
+  });
+  const holders = Object.entries(op.holders).sort((a, b) => b[1] - a[1]);
+  const total = op.engagements.length || 1;
+
+  return (
+    <div className="grid gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center gap-1 text-xs">
+          <button className={`chip ${win === null ? 'chip-on' : ''}`} onClick={() => setWin(null)}>All fights</button>
+          {op.windows.map((w, i) => (
+            <button key={w.label} className={`chip ${win === i ? 'chip-on' : ''}`} onClick={() => setWin(win === i ? null : i)}>
+              <span className="inline-block h-2 w-2 rounded-full" style={{ background: WINDOW_COLORS[i] }} /> {w.label}: {w.count} ({pct(w.count / total)})
+            </button>
+          ))}
+          <span className="ml-2 text-slate-400">● kill with the Operator · ○ Operator holder died</span>
+        </div>
+        <MapView info={info} dots={dots} siteNames={props.names} />
+      </div>
+      <div className="space-y-3">
+        <div className="grid grid-cols-2 gap-2">
+          <Stat label="Rounds with an Operator" value={pct(op.buyRate)} sub={`${op.roundsWithOp} of ${op.rounds} rounds`} />
+          <Stat label="Operator fights" value={String(op.engagements.length)} sub={`${op.engagements.filter((e) => e.kind === 'kill').length} kills · ${op.engagements.filter((e) => e.kind === 'death').length} deaths`} />
+        </div>
+        <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3 text-sm">
+          <div className="mb-2 font-semibold">Who holds it</div>
+          {holders.length === 0 && <div className="text-slate-400">Nobody held an Operator at the end of the buy phase.</div>}
+          {holders.map(([p, n]) => (
+            <div key={p} className="mb-1.5">
+              <div className="flex justify-between text-xs text-slate-300">
+                <span>{props.playerName(p)}</span>
+                <span>
+                  {n} rounds ({pct(n / Math.max(1, op.roundsWithOp))})
+                </span>
+              </div>
+              <div className="h-1.5 rounded bg-slate-800">
+                <div className="h-1.5 rounded bg-rose-500" style={{ width: pct(n / Math.max(1, op.roundsWithOp)) }} />
+              </div>
+            </div>
+          ))}
+          <div className="mt-3 mb-1 font-semibold">Buys by economy</div>
+          <table className="w-full text-xs text-slate-300">
+            <tbody>
+              {op.byEconomy.map((b) => (
+                <tr key={b.label} className="border-t border-slate-800/70">
+                  <td className="py-1">{b.label}</td>
+                  <td className="py-1 text-right">
+                    {b.withOp}/{b.rounds} {b.rounds ? `(${pct(b.withOp / b.rounds)})` : ''}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <FindingList findings={props.findings} />
+        {shown.length > 0 && <EvidenceList title="Operator fights" items={shown} teamName={props.teamName} playerName={props.playerName} />}
+      </div>
+    </div>
+  );
+}
+
+function ReportTab(props: { title: string; sample: string; utility: Finding[]; recon: Finding[]; operator: Finding[] }) {
+  const [copied, setCopied] = useState(false);
+  const markdown = [
+    `# Scouting report: ${props.title}`,
+    `Sample: ${props.sample}. Source: official GRID data.`,
+    '',
+    '## Placeable utility',
+    ...props.utility.map(md),
+    '## Recon',
+    ...props.recon.map(md),
+    '## Operator',
+    ...props.operator.map(md)
+  ].join('\n');
+  return (
+    <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/40 p-5">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 className="text-xl font-bold">Scouting report: {props.title}</h2>
+          <p className="text-sm text-slate-400">Sample: {props.sample}. Every line below comes from counted rounds; open the Utility and Operator tabs for the rounds behind it.</p>
+        </div>
+        <div className="flex gap-2 print:hidden">
+          <button className="chip" onClick={() => navigator.clipboard.writeText(markdown).then(() => setCopied(true))}>
+            <ClipboardCopy className="h-4 w-4" /> {copied ? 'Copied' : 'Copy as Markdown'}
+          </button>
+          <button className="chip" onClick={() => window.print()}>
+            <Printer className="h-4 w-4" /> Print
+          </button>
+        </div>
+      </div>
+      <Section title="Placeable utility" findings={props.utility} />
+      <Section title="Recon" findings={props.recon} />
+      <Section title="Operator" findings={props.operator} />
+    </div>
+  );
+}
+
+const md = (f: Finding) => `- **${f.headline}** ${f.evidence}${f.counter ? `\n  - Counter: ${f.counter}` : ''}\n`;
+
+function Section({ title, findings }: { title: string; findings: Finding[] }) {
+  return (
+    <div>
+      <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-400">{title}</h3>
+      <FindingList findings={findings} />
+    </div>
+  );
+}
+
+function FindingList({ findings }: { findings: Finding[] }) {
+  if (!findings.length) return <div className="text-sm text-slate-400">Nothing repeats often enough with these filters.</div>;
+  return (
+    <ul className="space-y-2">
+      {findings.map((f, i) => (
+        <li key={i} className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
+          <div className="flex items-start gap-2">
+            <Strength s={f.strength} />
+            <div>
+              <div className="text-sm font-semibold text-slate-100">{f.headline}</div>
+              <div className="mt-0.5 text-xs text-slate-400">{f.evidence}</div>
+              {f.counter && <div className="mt-1 text-xs text-sky-300">Counter idea: {f.counter}</div>}
+            </div>
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Strength({ s }: { s: Finding['strength'] }) {
+  const style = s === 'strong' ? 'bg-emerald-500/20 text-emerald-300' : s === 'moderate' ? 'bg-amber-500/20 text-amber-300' : 'bg-slate-700/50 text-slate-300';
+  return <span className={`mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${style}`}>{s}</span>;
+}
+
+function SiteNamer({ info, names, onChange }: { info: NonNullable<DataIndex['maps'][string]>; names: Record<string, string>; onChange: (id: string, v: string) => void }) {
+  if (!info.sites.length) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+      Sites found from {info.sites.reduce((s, x) => s + x.plants, 0)} plants. Name them:
+      {info.sites.map((s) => (
+        <label key={s.id} className="flex items-center gap-1">
+          {s.id}
+          <input className="w-10 rounded border border-slate-700 bg-slate-900 px-1 py-0.5 text-center text-slate-100" value={names[s.id] ?? ''} placeholder="A" onChange={(e) => onChange(s.id, e.target.value)} />
+        </label>
+      ))}
+    </div>
+  );
+}
+
+function Stat({ label, value, sub }: { label: string; value: string; sub: string }) {
+  return (
+    <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3">
+      <div className="text-xs text-slate-400">{label}</div>
+      <div className="text-2xl font-black text-white">{value}</div>
+      <div className="text-xs text-slate-400">{sub}</div>
+    </div>
+  );
+}
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <label className="flex flex-col gap-1 text-xs text-slate-400">
+      {label}
+      {children}
+    </label>
+  );
+}
+
+function TabButton({ on, onClick, icon, text }: { on: boolean; onClick: () => void; icon: ReactNode; text: string }) {
+  return (
+    <button className={`chip ${on ? 'chip-on' : ''}`} onClick={onClick}>
+      {icon} {text}
+    </button>
+  );
+}
+
+function Splash({ text }: { text: string }) {
+  return <div className="flex min-h-[40vh] items-center justify-center text-slate-400">{text}</div>;
+}
+
+function NoData({ error, onFolder }: { error: string; onFolder: (f: FileList) => void }) {
+  return (
+    <div className="mx-auto max-w-2xl space-y-4 px-6 py-16">
+      <div className="flex items-center gap-2">
+        <Radar className="h-6 w-6 text-sky-400" />
+        <h1 className="text-2xl font-black">SIGHTLINE ZERO</h1>
+      </div>
+      <p className="text-slate-300">
+        This app reads the official GRID match data from your own machine. The data license does not allow hosting it, so this page ships without any match data.
+      </p>
+      <ol className="list-decimal space-y-1 pl-5 text-sm text-slate-300">
+        <li>
+          Clone <code>cloud9esports/stl-hackathon-2026-grid-starter</code> next to this project.
+        </li>
+        <li>
+          Run <code>python pipeline/extract.py</code> and <code>python pipeline/build_index.py</code> (Python 3.14+, no packages).
+        </li>
+        <li>
+          Run <code>npm run dev</code>, or pick the generated <code>derived</code> folder below.
+        </li>
+      </ol>
+      <label className="chip chip-on inline-flex cursor-pointer">
+        <FolderOpen className="h-4 w-4" /> Open the derived folder
+        <input
+          type="file"
+          className="hidden"
+          webkitdirectory=""
+          multiple
+          onChange={(e) => e.target.files && onFolder(e.target.files)}
+        />
+      </label>
+      <p className="text-xs text-slate-500">Details: {error}</p>
+    </div>
+  );
+}

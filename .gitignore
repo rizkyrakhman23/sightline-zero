@@ -4,3 +4,12 @@ dist/
 *.log
 .DS_Store
 .env
+
+# GRID hackathon data is licensed for local use only: never commit it or anything built from it.
+derived/
+*.jsonl
+*.jsonl.zst
+*.zst
+stl-hackathon-2026-grid-starter/
+__pycache__/
+.claude/
