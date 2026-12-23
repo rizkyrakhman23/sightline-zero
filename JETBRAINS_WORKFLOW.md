@@ -21,9 +21,16 @@ Junie works from written briefs, and a second agent reviews its work before anyt
 | Task | Brief | Junie transcript | Commit |
 |---|---|---|---|
 | Pistol-round filter, evidence CSV export | [task-01](docs/junie/task-01-pistol-and-csv.md) | [transcript](docs/junie/task-01-transcript.md) | "Pistol-round filter and evidence CSV export (written by Junie)" |
+| Patch filter (selected patch and newer) | [task-02](docs/junie/task-02-patch-filter.md) | [transcript](docs/junie/task-02-transcript.md) | "Patch filter: selected patch and newer (written by Junie)" |
+| Agent filter (rounds with every selected agent) | [task-03](docs/junie/task-03-agent-filter.md) | [transcript](docs/junie/task-03-transcript.md) | "Agent filter: rounds with every selected agent (written by Junie)" |
 
-Task 01 ran in Junie session `session-261223-123004-69u8` (model GPT-6.2 Astra, JetBrains AI). Junie read the brief and the
-guidelines, made the change, ran `npm run test:unit` and `npx tsc -b`, and checked that `derived/` had no changes.
+All three tasks ran in one Junie session, `session-261223-123004-69u8` (JetBrains AI; main model GPT-6.2 Astra), on
+23 December 2026: task 01 took about 50 minutes, tasks 02 and 03 about 9 and 8 minutes. In each, Junie read the brief and
+the guidelines, made the change, ran `npm run test:unit` and `npx tsc -b`, and checked that `derived/` had no changes.
+
+Review found one bug, in task 02. Junie built "this patch and newer" from the patches the scouted team had played, so match
+prep dropped Cloud9 maps on a newer patch the opponent never played. The fix is a separate commit,
+`Review fix: "and newer" counts every patch in the index`, with a test for that case.
 
 ## Claude Code (Anthropic)
 

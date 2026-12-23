@@ -51,7 +51,7 @@ Findings come out in the form the category brief asks for, each with its sample 
 - **Evidence for every number.** Click a spot: the table lists every round behind it, with date, opponent, map, round number, round clock, player, result and the UTC time of the moment for finding it in the broadcast.
 - **Scouting report.** One page of findings with a strength label (strong, moderate, weak), counter ideas built from the measured timing, copy as Markdown, and print.
 - **Self-scout.** The same analysis on Cloud9 and Cloud9 GC.
-- **Filters.** Opponent team, map, side, 2025-2026 or 2026 only, full buys only, pistol rounds only. Evidence tables export as CSV.
+- **Filters.** Opponent team, map, side, 2025-2026 or 2026 only, patch (that patch and newer), agents the team played (rounds with every selected agent), full buys only, pistol rounds only. Evidence tables export as CSV.
 
 Maps are drawn from the data itself: every 1.5 m cell where something happened in pro play is filled, so the walkable space shows and walls stay dark. No Riot artwork is used. Bomb sites are found by clustering plant positions, and the coach can name them (A, B, C).
 
