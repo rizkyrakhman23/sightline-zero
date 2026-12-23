@@ -73,12 +73,12 @@ export function utilityFindings(
     const timing =
       s.medianT < 0
         ? 'set during the buy phase'
-        : `usually ${Math.round(s.medianT)} s into the round (${clockLabel(s.medianT)})`;
+        : s.medianT >= 100 ? `usually ${Math.round(s.medianT)} s into the round, after the plant` : `usually ${Math.round(s.medianT)} s into the round (${clockLabel(s.medianT)})`;
     const counter =
       s.share >= 0.4
         ? s.medianT < 5
           ? `Expect it before the round starts. Clear or bait ${abilityName(s.ability)} ${where} with a drone or a util trade before committing, or hit another site.`
-          : `It goes down around ${clockLabel(s.medianT)}. Contesting that spot before then denies the setup.`
+          : s.medianT >= 100 ? 'It goes down after the plant, so expect it in the retake or post-plant.' : `It goes down around ${clockLabel(s.medianT)}. Contesting that spot before then denies the setup.`
         : undefined;
     return {
       headline: `On ${titleCase(map)}${sideWord(side) ? ` ${sideWord(side)}` : ''}, ${team} put ${agentName(s.agent)}'s ${abilityName(s.ability)} ${where} in ${pct(s.share)} of the rounds they played ${agentName(s.agent)}.`,

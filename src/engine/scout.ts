@@ -351,9 +351,11 @@ export const pct = (x: number) => `${Math.round(x * 100)}%`;
 
 export function clockLabel(t: number): string {
   if (t < 0) return 'buy phase';
-  const left = Math.max(0, 100 - t);
+  // The 1:40 round clock stops at the plant, so anything later happened after the spike went down.
+  if (t >= 100) return 'after the plant';
+  const left = Math.round(100 - t);
   const m = Math.floor(left / 60);
-  const s = Math.round(left % 60);
+  const s = left % 60;
   return `${m}:${String(s).padStart(2, '0')} on the round clock`;
 }
 

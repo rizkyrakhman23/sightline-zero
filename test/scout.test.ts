@@ -143,3 +143,10 @@ test('in front of a site means toward the attackers and more than 6 m away', asy
   assert.equal(inFrontOfSite(300, 0, ctx), false);
   assert.equal(inFrontOfSite(-1500, 0, ctx), false);
 });
+
+test('the round clock reads after the plant once 100 s have passed', () => {
+  assert.equal(clockLabel(-2), 'buy phase');
+  assert.equal(clockLabel(0.4), '1:40 on the round clock');
+  assert.equal(clockLabel(40.6), '0:59 on the round clock');
+  assert.equal(clockLabel(130), 'after the plant');
+});
