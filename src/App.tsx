@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ClipboardCopy, Crosshair, FolderOpen, Printer, Radar, ShieldAlert, Users } from 'lucide-react';
+import { ClipboardCopy, Crosshair, Eye, FileText, FolderOpen, Printer, Radar, ShieldAlert, Swords, Users } from 'lucide-react';
 import type { DataIndex, SeriesFile, Side } from './data/types';
 import { folderSource, loadSeries, serverSource, type DataSource } from './data/load';
 import { MapView, type MapDot, type MapMarker } from './components/MapView';
@@ -15,9 +15,14 @@ import {
   type Finding,
   type UtilitySpot
 } from './engine/scout';
-import { describePlace, operatorFindings, titleCase, utilityFindings, type PlaceContext } from './engine/report';
+import { antiStratFindings, describePlace, operatorFindings, titleCase, utilityFindings, type PlaceContext } from './engine/report';
+import { habits, type Baselines } from './engine/predictability';
+import { buildMatchPrep, habitViews, type HabitView, type MatchPrepModel } from './engine/matchprep';
+import { FindingList, HabitRow, Section } from './components/Findings';
+import { CounterTab, HabitsTab } from './components/CounterTab';
+import { MatchPrepView } from './components/MatchPrep';
 
-type Tab = 'utility' | 'operator' | 'report';
+type Tab = 'prep' | 'utility' | 'operator' | 'counter' | 'habits' | 'report';
 type SideChoice = Side | 'both';
 type Lens = 'placeable' | 'recon' | 'cast-from';
 
@@ -57,6 +62,7 @@ export function App() {
   const [source, setSource] = useState<DataSource>(() => serverSource());
   const [index, setIndex] = useState<DataIndex | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [baselines, setBaselines] = useState<Baselines | null>(null);
   const [teamId, setTeamId] = useState<string>('');
   const [files, setFiles] = useState<SeriesFile[]>([]);
   const [loaded, setLoaded] = useState<{ done: number; total: number }>({ done: 0, total: 0 });
@@ -65,7 +71,7 @@ export function App() {
   const [fullBuy, setFullBuy] = useState(false);
   const [pistolRounds, setPistolRounds] = useState(false);
   const [recent, setRecent] = useState<'all' | '2026'>('all');
-  const [tab, setTab] = useState<Tab>('utility');
+  const [tab, setTab] = useState<Tab>('prep');
   const [lens, setLens] = useState<Lens>('placeable');
   const [selected, setSelected] = useState<string | null>(null);
   const [siteNames, setSiteNames] = useState<Record<string, Record<string, string>>>(() => {
@@ -89,6 +95,7 @@ export function App() {
         setTeamId(opp ?? idx.teams[0]?.id ?? '');
       })
       .catch((e) => setError(String(e.message ?? e)));
+    source.baselines().then(setBaselines).catch(() => setBaselines(null));
   }, [source]);
 
   const teamName = (id: string) => index?.teams.find((t) => t.id === id)?.name ?? id;
@@ -141,6 +148,7 @@ export function App() {
   );
   const spots = useMemo(() => utilitySpots(rounds, teamId, { categories: LENS[lens].cats }), [rounds, teamId, lens]);
   const op = useMemo(() => operatorProfile(rounds, teamId), [rounds, teamId]);
+  const placeable = useMemo(() => (lens === 'placeable' ? spots : utilitySpots(rounds, teamId, { categories: ['placeable'] })), [lens, spots, rounds, teamId]);
 
   const info = index?.maps[map];
   const names = siteNames[map] ?? {};
@@ -148,6 +156,13 @@ export function App() {
   const sideArg = side === 'both' ? undefined : side;
   const tName = teamName(teamId);
   const evidenceFileName = `sightline-${tName}-${titleCase(map)}`.toLowerCase().replace(/\s+/g, '-') + '.csv';
+  const counters = antiStratFindings(tName, sideArg, rounds, teamId, op, placeable, ctx, playerName);
+  const habitList: HabitView[] = (sideArg ? [sideArg] : (['defender', 'attacker'] as Side[])).flatMap((s) => {
+    const r = sideArg ? rounds : rounds.filter((x) => x.side === s);
+    const o = sideArg ? op : operatorProfile(r, teamId);
+    const pl = sideArg ? placeable : utilitySpots(r, teamId, { categories: ['placeable'] });
+    return habitViews(habits(r, teamId, s, ctx, o, pl, playerName), s, map, baselines);
+  });
   const games = new Set(rounds.map((r) => r.gameId)).size;
   const matches = new Set(rounds.map((r) => r.seriesId)).size;
 
@@ -251,14 +266,23 @@ export function App() {
             <span className="rounded-md bg-amber-500/15 px-2 py-1 text-amber-300">Small sample: treat every number as a hint, not a rule.</span>
           )}
           <nav className="ml-auto flex gap-1 print:hidden">
+            <TabButton on={tab === 'prep'} onClick={() => setTab('prep')} icon={<FileText className="h-4 w-4" />} text="Match prep" />
             <TabButton on={tab === 'utility'} onClick={() => setTab('utility')} icon={<ShieldAlert className="h-4 w-4" />} text="Utility setups" />
             <TabButton on={tab === 'operator'} onClick={() => setTab('operator')} icon={<Crosshair className="h-4 w-4" />} text="Operator" />
+            <TabButton on={tab === 'counter'} onClick={() => setTab('counter')} icon={<Swords className="h-4 w-4" />} text="How to beat them" />
+            <TabButton on={tab === 'habits'} onClick={() => setTab('habits')} icon={<Eye className="h-4 w-4" />} text="Predictability" />
             <TabButton on={tab === 'report'} onClick={() => setTab('report')} icon={<ClipboardCopy className="h-4 w-4" />} text="Scouting report" />
           </nav>
         </section>
 
-        {!info ? (
+        {tab === 'prep' ? (
+          <MatchPrepTab index={index} source={source} themId={teamId} them={files} loading={loaded.done < loaded.total} baselines={baselines} siteNames={siteNames} teamName={teamName} playerName={playerName} />
+        ) : !info ? (
           <Splash text="No map outline for this map yet." />
+        ) : tab === 'counter' ? (
+          <CounterTab team={tName} teamId={teamId} side={sideArg} rounds={rounds} op={op} ctx={ctx} findings={counters} playerName={playerName} />
+        ) : tab === 'habits' ? (
+          <HabitsTab team={tName} list={habitList} hasBaselines={!!baselines} />
         ) : tab === 'utility' ? (
           <UtilityTab
             info={info}
@@ -283,6 +307,8 @@ export function App() {
             utility={utilityFindings(tName, map, sideArg, utilitySpots(rounds, teamId, { categories: ['placeable'] }), ctx, playerName)}
             recon={utilityFindings(tName, map, sideArg, utilitySpots(rounds, teamId, { categories: ['recon'] }), ctx, playerName, 3)}
             operator={operatorFindings(tName, map, sideArg, op, ctx, playerName)}
+            counters={counters}
+            habits={habitList.filter((h) => (h.percentile ?? 0) >= 0.75)}
           />
         )}
 
@@ -461,7 +487,7 @@ function OperatorTab(props: {
   );
 }
 
-function ReportTab(props: { title: string; sample: string; utility: Finding[]; recon: Finding[]; operator: Finding[] }) {
+function ReportTab(props: { title: string; sample: string; utility: Finding[]; recon: Finding[]; operator: Finding[]; counters: Finding[]; habits: HabitView[] }) {
   const [copied, setCopied] = useState(false);
   const markdown = [
     `# Scouting report: ${props.title}`,
@@ -472,7 +498,11 @@ function ReportTab(props: { title: string; sample: string; utility: Finding[]; r
     '## Recon',
     ...props.recon.map(md),
     '## Operator',
-    ...props.operator.map(md)
+    ...props.operator.map(md),
+    '## How to beat them',
+    ...props.counters.map(md),
+    '## Predictable habits',
+    ...props.habits.map((h) => `- ${h.label}: ${Math.round(h.value * 100)}%, ${h.detail}. More predictable than ${Math.round((h.percentile ?? 0) * 100)}% of ${h.leagueTeams} teams.`)
   ].join('\n');
   return (
     <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/40 p-5">
@@ -493,45 +523,24 @@ function ReportTab(props: { title: string; sample: string; utility: Finding[]; r
       <Section title="Placeable utility" findings={props.utility} />
       <Section title="Recon" findings={props.recon} />
       <Section title="Operator" findings={props.operator} />
+      <Section title="How to beat them" findings={props.counters} empty="No gap in their results passed the luck check with these filters." />
+      <div>
+        <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-400">Predictable habits</h3>
+        {props.habits.length ? (
+          <ul className="space-y-2">
+            {props.habits.map((h) => (
+              <HabitRow key={h.id + h.side} h={h} />
+            ))}
+          </ul>
+        ) : (
+          <div className="text-sm text-slate-400">Nothing more predictable than 3 in 4 teams.</div>
+        )}
+      </div>
     </div>
   );
 }
 
 const md = (f: Finding) => `- **${f.headline}** ${f.evidence}${f.counter ? `\n  - Counter: ${f.counter}` : ''}\n`;
-
-function Section({ title, findings }: { title: string; findings: Finding[] }) {
-  return (
-    <div>
-      <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-400">{title}</h3>
-      <FindingList findings={findings} />
-    </div>
-  );
-}
-
-function FindingList({ findings }: { findings: Finding[] }) {
-  if (!findings.length) return <div className="text-sm text-slate-400">Nothing repeats often enough with these filters.</div>;
-  return (
-    <ul className="space-y-2">
-      {findings.map((f, i) => (
-        <li key={i} className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
-          <div className="flex items-start gap-2">
-            <Strength s={f.strength} />
-            <div>
-              <div className="text-sm font-semibold text-slate-100">{f.headline}</div>
-              <div className="mt-0.5 text-xs text-slate-400">{f.evidence}</div>
-              {f.counter && <div className="mt-1 text-xs text-sky-300">Counter idea: {f.counter}</div>}
-            </div>
-          </div>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function Strength({ s }: { s: Finding['strength'] }) {
-  const style = s === 'strong' ? 'bg-emerald-500/20 text-emerald-300' : s === 'moderate' ? 'bg-amber-500/20 text-amber-300' : 'bg-slate-700/50 text-slate-300';
-  return <span className={`mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${style}`}>{s}</span>;
-}
 
 function SiteNamer({ info, names, onChange }: { info: NonNullable<DataIndex['maps'][string]>; names: Record<string, string>; onChange: (id: string, v: string) => void }) {
   if (!info.sites.length) return null;
@@ -544,6 +553,64 @@ function SiteNamer({ info, names, onChange }: { info: NonNullable<DataIndex['map
           <input className="w-10 rounded border border-slate-700 bg-slate-900 px-1 py-0.5 text-center text-slate-100" value={names[s.id] ?? ''} placeholder="A" onChange={(e) => onChange(s.id, e.target.value)} />
         </label>
       ))}
+    </div>
+  );
+}
+
+function MatchPrepTab(props: {
+  index: DataIndex;
+  source: DataSource;
+  themId: string;
+  them: SeriesFile[];
+  loading: boolean;
+  baselines: Baselines | null;
+  siteNames: Record<string, Record<string, string>>;
+  teamName: (id: string) => string;
+  playerName: (id: string) => string;
+}) {
+  const { index, themId } = props;
+  const c9 = index.teams.filter((t) => t.name === 'Cloud9' || t.name === 'Cloud9 GC');
+  const themTeam = index.teams.find((t) => t.id === themId);
+  const gc = (themTeam?.events ?? []).some((e) => e.startsWith('Game Changers'));
+  const defaultUs = c9.find((t) => (gc ? t.name === 'Cloud9 GC' : t.name === 'Cloud9'))?.id ?? c9[0]?.id ?? '';
+  const [usId, setUsId] = useState(defaultUs);
+  useEffect(() => setUsId(defaultUs), [defaultUs]);
+  const [us, setUs] = useState<SeriesFile[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    setUs(null);
+    const ids = index.series.filter((s) => usId in s.teams).map((s) => s.id);
+    loadSeries(props.source, ids).then((f) => live && setUs(f));
+    return () => {
+      live = false;
+    };
+  }, [usId, index, props.source]);
+
+  const built = useMemo((): { model: MatchPrepModel; ms: number } | null => {
+    if (!us || props.loading || !props.them.length) return null;
+    const t0 = performance.now();
+    const model = buildMatchPrep({ index, themId, usId, them: props.them, us, baselines: props.baselines, siteNames: props.siteNames, teamName: props.teamName, playerName: props.playerName });
+    return { model, ms: performance.now() - t0 };
+  }, [us, props.loading, props.them, index, themId, usId, props.baselines, props.siteNames]);
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2 text-sm text-slate-300 print:hidden">
+        Prepare
+        {c9.map((t) => (
+          <button key={t.id} className={`chip ${usId === t.id ? 'chip-on' : ''}`} onClick={() => setUsId(t.id)}>
+            {t.name}
+          </button>
+        ))}
+        for {props.teamName(themId)}. Pick another opponent in "Scout team" above.
+      </div>
+      {themId === usId ? (
+        <Splash text="Pick an opponent in Scout team: this page prepares Cloud9 for a match against them." />
+      ) : built ? (
+        <MatchPrepView model={built.model} builtMs={built.ms} />
+      ) : (
+        <Splash text="Reading both teams' matches…" />
+      )}
     </div>
   );
 }

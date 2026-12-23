@@ -1,7 +1,8 @@
 // Plain-language findings and counter ideas, built only from the numbers the engine measured.
 
-import type { Side, Site, XY } from '../data/types.ts';
+import type { ScoutRound, Side, Site, XY } from '../data/types.ts';
 import { abilityName, agentName } from './abilities.ts';
+import { chanceWords, confidenceOf, openings, operatorEarlyDeath, plantSites, setupImpact, share, twoPropP, type Rate } from './antistrat.ts';
 import {
   clockLabel,
   pct,
@@ -152,6 +153,104 @@ export function operatorFindings(
   }
   return out;
 }
+
+// ---------------------------------------------------------------- data-backed anti-strat
+
+export const FULL_BUY_LOADOUT = 20000;
+
+const ratio = (r: Rate) => `${r.hits} of ${r.n} (${pct(share(r))})`;
+
+/**
+ * Ways the team has actually lost, each as two measured groups. A finding is only written when
+ * both groups are big enough to compare; its strength says how likely the gap is to be luck.
+ */
+export function antiStratFindings(
+  team: string,
+  side: Side | undefined,
+  rounds: ScoutRound[],
+  teamId: string,
+  op: OperatorProfile,
+  spots: UtilitySpot[],
+  ctx: PlaceContext,
+  playerName: (id: string) => string
+): Finding[] {
+  const out: (Finding & { gap: number })[] = [];
+  const push = (a: Rate, b: Rate, f: Omit<Finding, 'strength'>) => {
+    const p = twoPropP(a, b);
+    out.push({ ...f, evidence: `${f.evidence} ${capital(chanceWords(p))}.`, strength: confidenceOf(a, b), gap: Math.abs(share(a) - share(b)) });
+  };
+
+  // After the plant: where the team's retake (on defence) or post-plant (on attack) breaks.
+  if (side && ctx.sites.length) {
+    const sites = plantSites(rounds, ctx.sites).bySite.filter((s) => s.rounds >= 5);
+    if (sites.length >= 2) {
+      const sorted = sites.slice().sort((a, b) => a.won / a.rounds - b.won / b.rounds);
+      const weak = sorted[0];
+      const firm = sorted[sorted.length - 1];
+      const a: Rate = { hits: weak.won, n: weak.rounds };
+      const b: Rate = { hits: firm.won, n: firm.rounds };
+      if (share(b) - share(a) >= 0.15) {
+        if (side === 'defender') {
+          push(a, b, {
+            headline: `${team}'s retakes break on ${siteLabel(weak.site, ctx)}: after a plant there they won ${ratio(a)}, against ${ratio(b)} on ${siteLabel(firm.site, ctx)}.`,
+            evidence: `Every round on this map and side where the spike went down, split by site.`,
+            counter: `If the hit can go either way, take ${siteLabel(weak.site, ctx)} and play the post-plant: that is where ${team} lose the retake most.`
+          });
+        } else {
+          push(a, b, {
+            headline: `${team}'s post-plants hold on ${siteLabel(firm.site, ctx)} (${ratio(b)} won) but not on ${siteLabel(weak.site, ctx)} (${ratio(a)}).`,
+            evidence: `Every round on this map and side where ${team} planted, split by site.`,
+            counter: `Concede ${siteLabel(weak.site, ctx)} and retake it with numbers; contest ${siteLabel(firm.site, ctx)} before the plant.`
+          });
+        }
+      }
+    }
+  }
+
+  // Opening duels: losing the first fight hurts every team, so the fair comparison is against
+  // the rounds where a teammate died first instead.
+  const o = openings(rounds, teamId);
+  for (const fd of o.firstDeaths.slice(0, 3)) {
+    const died: Rate = { hits: fd.won, n: fd.deaths };
+    const mate: Rate = { hits: o.lostOpening.hits - fd.won, n: o.lostOpening.n - fd.deaths };
+    if (died.n < 6 || mate.n < 6 || share(mate) - share(died) < 0.15) continue;
+    push(died, mate, {
+      headline: `When ${playerName(fd.player)} dies first, ${team} won ${ratio(died)}; when a teammate dies first, ${ratio(mate)}.`,
+      evidence: `${playerName(fd.player)} was the first death in ${fd.deaths} of ${o.rounds} rounds (${pct(fd.deaths / o.rounds)}).`,
+      counter: `Aim the opening fight at ${playerName(fd.player)}: losing them early costs ${team} more than losing anyone else.`
+    });
+  }
+
+  // Operator: does an early trade for the Operator break the team?
+  const t = operatorEarlyDeath(op, rounds, teamId, 20);
+  if (t.died.n >= 4 && t.survived.n >= 4 && share(t.survived) - share(t.died) >= 0.15) {
+    push(t.died, t.survived, {
+      headline: `When ${team}'s Operator died in the first 20 s they won ${ratio(t.died)}; when it lived past 20 s, ${ratio(t.survived)}.`,
+      evidence: `Rounds where ${team} bought an Operator.`,
+      counter: `Spend utility to trade the Operator early (flash, drone or a double peek): the round swings with it.`
+    });
+  }
+
+  // The team's own setups: which ones it depends on. Full buys only, so a setup that simply
+  // comes with having money does not look like a winning one.
+  const fullBuys = rounds.filter((r) => (r.round.loadout[teamId] ?? 0) >= FULL_BUY_LOADOUT);
+  for (const s of spots.filter((s) => s.category === 'placeable').slice(0, 4)) {
+    const { used, notUsed } = setupImpact(s, fullBuys, teamId);
+    if (used.n < 6 || notUsed.n < 6 || share(used) - share(notUsed) < 0.15) continue;
+    push(used, notUsed, {
+      headline: `${team} lean on ${agentName(s.agent)}'s ${abilityName(s.ability)} ${describePlace(s.cluster.x, s.cluster.y, ctx)}: in full buys they won ${ratio(used)} with it and ${ratio(notUsed)} without it.`,
+      evidence: `Full-buy rounds where ${team} had ${agentName(s.agent)}, so money does not explain the gap.`,
+      counter: `Break this setup first (destroy it, bait it or hit away from it): without it ${team} are a weaker team.`
+    });
+  }
+
+  const rank = { strong: 0, moderate: 1, weak: 2 };
+  return out
+    .sort((a, b) => rank[a.strength] - rank[b.strength] || b.gap - a.gap)
+    .map(({ gap: _gap, ...f }) => f);
+}
+
+const capital = (s: string) => s[0].toUpperCase() + s.slice(1);
 
 export function titleCase(s: string): string {
   return s ? s[0].toUpperCase() + s.slice(1) : s;

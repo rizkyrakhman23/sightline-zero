@@ -8,6 +8,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
+    "baselines": "node --experimental-strip-types --no-warnings=ExperimentalWarning scripts/build-baselines.ts",
     "test:unit": "node --experimental-strip-types --no-warnings=ExperimentalWarning --test \"test/**/*.test.ts\""
   },
   "dependencies": {
