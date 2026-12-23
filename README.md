@@ -6,6 +6,8 @@ Pick Cloud9's next opponent and get a one-page match prep in under a second: whe
 
 Built for the **Cloud9 x JetBrains: Sky's The Limit Hackathon 2026**, Category 1 (VALORANT / Game Changers: Tactical Scouting, Utility Placement & Operator Profiler).
 
+**Demo video (2:39):** https://youtu.be/bqD-fJ2y9pM. Every screen in it is the real app running on a local copy of the GRID data.
+
 ## What a coach gets
 
 ### Match prep, in one click
