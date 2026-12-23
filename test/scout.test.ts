@@ -13,7 +13,7 @@ import {
 import { describePlace, operatorFindings, utilityFindings } from '../src/engine/report.ts';
 import { abilityName, castSpotIsPlacement } from '../src/engine/abilities.ts';
 import { evidenceToCsv } from '../src/engine/evidenceCsv.ts';
-import { gamesOnPatches, patchesOf } from '../src/engine/patches.ts';
+import { gamesFromPatch, gamesOnPatches, patchesOf } from '../src/engine/patches.ts';
 
 const T = 'team-a';
 const O = 'team-b';
@@ -96,6 +96,8 @@ test('patch helpers count team games and sort numeric versions newest first', ()
   ]);
   assert.deepEqual([...gamesOnPatches(patchFixture, ['12.11'])], ['patch-11']);
   assert.deepEqual([...gamesOnPatches(patchFixture, [])], []);
+  // 'and newer' counts every team's games, including a patch team A never played (13.1)
+  assert.deepEqual([...gamesFromPatch(patchFixture, '12.11')].sort(), ['opponent-patch', 'patch-11']);
 });
 
 test('evidence exports as escaped CSV with displayed names and times', () => {

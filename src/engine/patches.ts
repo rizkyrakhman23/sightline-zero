@@ -31,3 +31,17 @@ export function gamesOnPatches(index: DataIndex, patches: string[]): Set<string>
   }
   return games;
 }
+
+/**
+ * Games on `patch` or any newer patch in the whole index. Built from every team's games,
+ * so a match prep keeps Cloud9's maps on a patch the opponent never played.
+ */
+export function gamesFromPatch(index: DataIndex, patch: string): Set<string> {
+  const games = new Set<string>();
+  for (const series of index.series) {
+    for (const game of series.games) {
+      if (game.patch !== null && comparePatchVersions(game.patch, patch) <= 0) games.add(game.id);
+    }
+  }
+  return games;
+}

@@ -19,7 +19,7 @@ import { antiStratFindings, describePlace, operatorFindings, titleCase, utilityF
 import { habits, type Baselines } from './engine/predictability';
 import { openings, operatorEarlyDeath, plantSites } from './engine/antistrat';
 import { buildMatchPrep, habitViews, type HabitView, type MatchPrepModel } from './engine/matchprep';
-import { gamesOnPatches, patchesOf } from './engine/patches';
+import { gamesFromPatch, patchesOf } from './engine/patches';
 import { FindingList, HabitRow, Section } from './components/Findings';
 import { CounterTab, HabitsTab } from './components/CounterTab';
 import { MatchPrepView } from './components/MatchPrep';
@@ -105,12 +105,7 @@ export function App() {
   const playerName = (id: string) => index?.players[id]?.name ?? id;
 
   const teamPatches = useMemo(() => (index ? patchesOf(index, teamId) : []), [index, teamId]);
-  const patchGameIds = useMemo(() => {
-    if (!index || !patch) return undefined;
-    const selectedIndex = teamPatches.findIndex((entry) => entry.patch === patch);
-    if (selectedIndex < 0) return undefined;
-    return gamesOnPatches(index, teamPatches.slice(0, selectedIndex + 1).map((entry) => entry.patch));
-  }, [index, teamPatches, patch]);
+  const patchGameIds = useMemo(() => (index && patch ? gamesFromPatch(index, patch) : undefined), [index, patch]);
 
   const teamSeries = useMemo(
     () =>
