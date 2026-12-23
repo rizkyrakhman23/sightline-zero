@@ -6,6 +6,7 @@ import { MapView, type MapDot, type MapMarker } from './components/MapView';
 import { EvidenceList } from './components/Evidence';
 import { abilityName, agentName, type AbilityCategory } from './engine/abilities';
 import {
+  agentsPlayed,
   clockLabel,
   collectRounds,
   operatorProfile,
@@ -74,6 +75,7 @@ export function App() {
   const [pistolRounds, setPistolRounds] = useState(false);
   const [recent, setRecent] = useState<'all' | '2026'>('all');
   const [patch, setPatch] = useState('');
+  const [selectedAgents, setSelectedAgents] = useState<string[]>([]);
   const [tab, setTab] = useState<Tab>('prep');
   const [lens, setLens] = useState<Lens>('placeable');
   const [selected, setSelected] = useState<string | null>(null);
@@ -146,18 +148,25 @@ export function App() {
   }, [maps, map]);
 
   useEffect(() => setPatch(''), [teamId]);
-  useEffect(() => setSelected(null), [teamId, map, side, lens, fullBuy, pistolRounds, recent, patch, tab]);
+  useEffect(() => setSelectedAgents([]), [teamId, map]);
+  useEffect(() => setSelected(null), [teamId, map, side, lens, fullBuy, pistolRounds, recent, patch, selectedAgents, tab]);
 
-  const rounds = useMemo(
+  const roundFilter = {
+    map,
+    side: side === 'both' ? undefined : side,
+    games: patchGameIds,
+    minLoadout: fullBuy ? FULL_BUY : undefined,
+    rounds: pistolRounds ? PISTOL_ROUNDS : undefined
+  };
+  const agentSample = useMemo(
     () =>
-      collectRounds(files, teamId, {
-        map,
-        side: side === 'both' ? undefined : side,
-        games: patchGameIds,
-        minLoadout: fullBuy ? FULL_BUY : undefined,
-        rounds: pistolRounds ? PISTOL_ROUNDS : undefined
-      }),
+      collectRounds(files, teamId, roundFilter),
     [files, teamId, map, side, patchGameIds, fullBuy, pistolRounds]
+  );
+  const agentChoices = useMemo(() => agentsPlayed(agentSample, teamId), [agentSample, teamId]);
+  const rounds = useMemo(
+    () => collectRounds(files, teamId, { ...roundFilter, agents: selectedAgents }),
+    [files, teamId, map, side, patchGameIds, fullBuy, pistolRounds, selectedAgents]
   );
   const spots = useMemo(() => utilitySpots(rounds, teamId, { categories: LENS[lens].cats }), [rounds, teamId, lens]);
   const op = useMemo(() => operatorProfile(rounds, teamId), [rounds, teamId]);
@@ -169,7 +178,7 @@ export function App() {
   const sideArg = side === 'both' ? undefined : side;
   const tName = teamName(teamId);
   const evidenceFileName = `sightline-${tName}-${titleCase(map)}`.toLowerCase().replace(/\s+/g, '-') + '.csv';
-  const filterLabel = `${fullBuy ? ', full buys only' : pistolRounds ? ', pistol rounds only' : ''}${patch ? `, patch ${patch} and newer` : ''}`;
+  const filterLabel = `${fullBuy ? ', full buys only' : pistolRounds ? ', pistol rounds only' : ''}${patch ? `, patch ${patch} and newer` : ''}${selectedAgents.length ? `, with ${selectedAgents.map(agentName).join(' + ')}` : ''}`;
   const counters = antiStratFindings(tName, sideArg, rounds, teamId, op, placeable, ctx, playerName);
   const habitList: HabitView[] = (sideArg ? [sideArg] : (['defender', 'attacker'] as Side[])).flatMap((s) => {
     const r = sideArg ? rounds : rounds.filter((x) => x.side === s);
@@ -273,6 +282,25 @@ export function App() {
             }} />
             Pistol rounds only
           </label>
+        </section>
+
+        <section className="flex flex-wrap items-center gap-2 text-sm print:hidden">
+          <span className="mr-1 text-slate-400">Agents</span>
+          {agentChoices.length ? agentChoices.slice(0, 10).map(({ agent, rounds: count }) => (
+            <button
+              key={agent}
+              className={`chip ${selectedAgents.includes(agent) ? 'chip-on' : ''}`}
+              aria-pressed={selectedAgents.includes(agent)}
+              onClick={() => setSelectedAgents((current) => current.includes(agent)
+                ? current.filter((selectedAgent) => selectedAgent !== agent)
+                : [...current, agent])}
+            >
+              {agentName(agent)} {count}
+            </button>
+          )) : <span className="text-slate-500">No agents in this sample.</span>}
+          {selectedAgents.length > 0 && (
+            <button className="chip" onClick={() => setSelectedAgents([])}>Clear</button>
+          )}
         </section>
 
         <section className="flex flex-wrap items-center gap-2 text-sm">

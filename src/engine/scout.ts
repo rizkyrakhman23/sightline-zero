@@ -1,7 +1,7 @@
 // Scouting engine: turns rounds of one team into tendencies with the evidence behind them.
 // Pure functions, no DOM, so they are unit tested with node --test.
 
-import type { Cast, Kill, ScoutRound, SeriesFile, Side, XY } from '../data/types.ts';
+import type { Cast, Kill, Round, ScoutRound, SeriesFile, Side, XY } from '../data/types.ts';
 import { abilityCategory, castSpotIsPlacement, type AbilityCategory } from './abilities.ts';
 
 export interface RoundFilter {
@@ -10,6 +10,7 @@ export interface RoundFilter {
   opponents?: string[];
   games?: Set<string>;
   rounds?: number[];
+  agents?: string[];
   /** ISO date; rounds from series scheduled before it are dropped */
   since?: string;
   /** only rounds where the scouted team spent at least this much on loadout */
@@ -17,6 +18,26 @@ export interface RoundFilter {
 }
 
 export const PISTOL_ROUNDS = [1, 13];
+
+function teamAgents(round: Round, teamId: string): Set<string> {
+  const agents = new Set<string>();
+  for (const player of Object.values(round.players)) {
+    if (player.team === teamId && player.agent) agents.add(player.agent);
+  }
+  return agents;
+}
+
+export function agentsPlayed(rounds: ScoutRound[], teamId: string): { agent: string; rounds: number }[] {
+  const counts = new Map<string, number>();
+  for (const scoutRound of rounds) {
+    for (const agent of teamAgents(scoutRound.round, teamId)) {
+      counts.set(agent, (counts.get(agent) ?? 0) + 1);
+    }
+  }
+  return [...counts]
+    .map(([agent, rounds]) => ({ agent, rounds }))
+    .sort((a, b) => b.rounds - a.rounds || a.agent.localeCompare(b.agent));
+}
 
 /** Every round the team played in the given series, seen from its side. */
 export function collectRounds(series: SeriesFile[], teamId: string, filter: RoundFilter = {}): ScoutRound[] {
@@ -32,6 +53,10 @@ export function collectRounds(series: SeriesFile[], teamId: string, filter: Roun
         const side = r.sides[teamId];
         if (!side) continue;
         if (filter.side && side !== filter.side) continue;
+        if (filter.agents?.length) {
+          const agents = teamAgents(r, teamId);
+          if (!filter.agents.every((agent) => agents.has(agent))) continue;
+        }
         const opponent = Object.keys(r.sides).find((t) => t !== teamId) ?? '';
         if (filter.opponents?.length && !filter.opponents.includes(opponent)) continue;
         if (filter.minLoadout && (r.loadout[teamId] ?? 0) < filter.minLoadout) continue;
@@ -184,8 +209,7 @@ export function utilitySpots(rounds: ScoutRound[], teamId: string, opts: Utility
   const agentRounds = new Map<string, number>();
 
   for (const r of rounds) {
-    const agents = new Set<string>();
-    for (const p of Object.values(r.round.players)) if (p.team === teamId && p.agent) agents.add(p.agent);
+    const agents = teamAgents(r.round, teamId);
     for (const a of agents) agentRounds.set(a, (agentRounds.get(a) ?? 0) + 1);
     for (const c of r.round.casts as Cast[]) {
       const [t, pid, ability, pos] = c;

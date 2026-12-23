@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DataIndex, Round, SeriesFile } from '../src/data/types.ts';
 import {
+  agentsPlayed,
   clockLabel,
   clusterEvidence,
   collectRounds,
@@ -87,6 +88,26 @@ test('collectRounds keeps the scouted side and opponent', () => {
   assert.equal(collectRounds([twoGames], T).length, 10);
   assert.equal(collectRounds([twoGames], T, { games: new Set(['g1']) }).length, 5);
   assert.equal(collectRounds([twoGames], T, { games: new Set() }).length, 0);
+});
+
+test('agent filters require every selected teammate agent and count each agent once per round', () => {
+  const rounds = fixture.games[0].rounds.map((r) => ({ ...r, players: { ...r.players } }));
+  rounds[1].players.a2 = { ...rounds[1].players.a2, agent: null };
+  rounds[2].players.a2 = { ...rounds[2].players.a2, agent: 'cypher' };
+  rounds[3].players.a1 = { ...rounds[3].players.a1, agent: 'viper' };
+  rounds[3].players.b1 = { ...rounds[3].players.b1, agent: 'cypher' };
+  const lineups = { ...fixture, games: [{ ...fixture.games[0], rounds }] };
+
+  assert.deepEqual(collectRounds([lineups], T, { agents: ['cypher'] }).map((r) => r.round.n), [1, 2, 3, 5]);
+  assert.deepEqual(collectRounds([lineups], T, { agents: ['cypher', 'jett'] }).map((r) => r.round.n), [1, 5]);
+  assert.equal(collectRounds([lineups], T, { agents: ['cypher', 'viper'] }).length, 0);
+  assert.equal(collectRounds([lineups], T, { agents: ['cypher', 'sova'] }).length, 0);
+  assert.equal(collectRounds([lineups], T, { agents: [] }).length, 5);
+  assert.deepEqual(agentsPlayed(collectRounds([lineups], T), T), [
+    { agent: 'cypher', rounds: 4 },
+    { agent: 'jett', rounds: 3 },
+    { agent: 'viper', rounds: 1 }
+  ]);
 });
 
 test('patch helpers count team games and sort numeric versions newest first', () => {
