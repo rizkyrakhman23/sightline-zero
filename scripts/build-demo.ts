@@ -1,4 +1,6 @@
-// Builds the judge demo bundle in derived/demo/ from the local GRID copy: aggregates only.
+// Builds the judge demo bundle in public/demo/ from the local GRID copy: aggregates only.
+// It is committed and hosted on GitHub Pages: the organizers' pinned license guidance allows heatmaps
+// and match summaries in public hackathon materials (LICENSE.md section 4(b)).
 //   npm run baselines && npm run demo:build
 // Every file is checked with looksAggregate() before it is written, so an evidence row or a UTC
 // time cannot slip into the bundle by accident.
@@ -12,7 +14,7 @@ import { looksAggregate, publicPrep, sideView, type DemoTeam } from '../src/engi
 import type { Baselines } from '../src/engine/predictability.ts';
 
 const root = join(import.meta.dirname, '..', 'derived');
-const outDir = join(root, 'demo');
+const outDir = join(import.meta.dirname, '..', 'public', 'demo');
 const index: DataIndex = JSON.parse(readFileSync(join(root, 'index.json'), 'utf8'));
 let baselines: Baselines | null = null;
 try {

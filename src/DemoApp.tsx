@@ -26,7 +26,7 @@ interface DemoIndex {
 
 type Tab = 'prep' | 'utility' | 'operator' | 'counter' | 'habits' | 'report';
 
-const BASE = import.meta.env.DEV ? './derived/demo' : './demo';
+const BASE = './demo';
 const LENS: Record<DemoLens, { label: string; color: string; note: string }> = {
   placeable: { label: 'Placeable setups', color: '#a78bfa', note: 'Set down by the caster, so the cast spot is where the utility sits.' },
   recon: { label: 'Recon', color: '#34d399', note: 'Where the info was gathered from.' },
@@ -116,7 +116,7 @@ export function DemoApp() {
           <Info className="mt-0.5 h-4 w-4 shrink-0" />
           <span>
             This public demo shows aggregate results only (counts, shares, spot centres, findings), as the GRID data license allows. The full app runs the same analysis live on
-            your own GRID copy, with extra filters (full buys, pistol rounds, 2026 only) and every number openable down to the rounds behind it, with the UTC moment to find in the VOD.
+            your own GRID copy, with extra filters (patch, agents played, full buys, pistol rounds, 2026 only) and every number openable down to the rounds behind it, with the UTC moment to find in the VOD.
           </span>
         </div>
         <section className="flex flex-wrap items-end gap-3 print:hidden">

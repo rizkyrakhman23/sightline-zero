@@ -6,7 +6,7 @@ Pick Cloud9's next opponent and get a one-page match prep in under a second: whe
 
 Built for the **Cloud9 x JetBrains: Sky's The Limit Hackathon 2026**, Category 1 (VALORANT / Game Changers: Tactical Scouting, Utility Placement & Operator Profiler).
 
-**Demo video (2:39):** https://youtu.be/bqD-fJ2y9pM. Every screen in it is the real app running on a local copy of the GRID data.
+**Live judge demo:** https://rizkyrakhman23.github.io/sightline-zero/ (aggregate results only, see below). **Demo video (2:39):** https://youtu.be/bqD-fJ2y9pM. Every screen in the video is the full app running on a local copy of the GRID data.
 
 ## What a coach gets
 
@@ -88,11 +88,11 @@ npm run baselines                   # league values for the predictability scree
 npm run dev                         # http://localhost:5173
 ```
 
-**Judge demo (aggregate results only).** `npm run demo:build` writes `derived/demo/`: for every team with 3+ matches, the spot centres, shares, Operator fight counts in 4 m cells, findings, habits and the Cloud9 match preps, with every evidence row and UTC moment removed (`looksAggregate()` refuses to write a file that still holds one). Open `http://localhost:5173/?demo` to see it.
+**Judge demo (aggregate results only).** `npm run demo:build` writes `public/demo/`: for every team with 3+ matches, the spot centres, shares, Operator fight counts in 4 m cells, findings, habits and the Cloud9 match preps, with every evidence row and UTC moment removed (`looksAggregate()` refuses to write a file that still holds one, and `test/demo.test.ts` checks the committed files again). The only per-round items are the "rounds to watch" lists (date, event, opponent, round number). This bundle is committed and GitHub Pages serves it at https://rizkyrakhman23.github.io/sightline-zero/. The organizers' pinned guidance in the hackathon Discord (C9 Julien C., Sky's The Limit Support) says heatmaps and match summaries may appear in public hackathon materials under LICENSE.md section 4(b), and that public deployments must come down if they ask in writing (section 6); we will take it down on request. Locally, open `http://localhost:5173/?demo`.
 
 `STL_DATA_DIR` points the pipeline at the data if it lives elsewhere. `python pipeline/extract.py --events all` processes every VALORANT series in the repository.
 
-Tests: `npm run test:unit` (20 engine tests on small hand-made fixtures) and `npm run build` (strict TypeScript and production bundle).
+Tests: `npm run test:unit` (23 tests: the engine on small hand-made fixtures, and a check that the committed demo bundle holds aggregates only) and `npm run build` (strict TypeScript and production bundle).
 
 ## The GRID data license
 

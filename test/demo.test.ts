@@ -47,3 +47,19 @@ test('publicPrep drops the UTC moment of every round to watch', () => {
   assert.ok(looksAggregate(pub));
   assert.equal(pub.maps[0].vod[0].round, 4);
 });
+
+test('the committed judge demo bundle holds aggregate results only', async () => {
+  const { existsSync, readdirSync, readFileSync, statSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const dir = join(import.meta.dirname, '..', 'public', 'demo');
+  if (!existsSync(dir)) return;
+  const files: string[] = [];
+  const walk = (d: string) => { for (const f of readdirSync(d)) { const p = join(d, f); statSync(p).isDirectory() ? walk(p) : files.push(p); } };
+  walk(dir);
+  assert.ok(files.length > 0);
+  for (const f of files) {
+    const text = readFileSync(f, 'utf8');
+    assert.ok(looksAggregate(JSON.parse(text)), `${f} holds event-level fields`);
+    assert.ok(!/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text), `${f} holds a UTC timestamp`);
+  }
+});

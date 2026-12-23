@@ -6,6 +6,7 @@ dist/
 .env
 
 # GRID hackathon data is licensed for local use only: never commit it or anything built from it.
+# The one exception is public/demo/, aggregate results only (checked by test/demo.test.ts).
 derived/
 *.jsonl
 *.jsonl.zst
