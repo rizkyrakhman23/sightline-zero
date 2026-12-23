@@ -8,6 +8,7 @@ export interface RoundFilter {
   map?: string;
   side?: Side;
   opponents?: string[];
+  games?: Set<string>;
   rounds?: number[];
   /** ISO date; rounds from series scheduled before it are dropped */
   since?: string;
@@ -26,6 +27,7 @@ export function collectRounds(series: SeriesFile[], teamId: string, filter: Roun
     for (const g of s.games) {
       if (filter.map && g.map !== filter.map) continue;
       for (const r of g.rounds) {
+        if (filter.games && !filter.games.has(g.id)) continue;
         if (filter.rounds && !filter.rounds.includes(r.n)) continue;
         const side = r.sides[teamId];
         if (!side) continue;

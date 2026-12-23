@@ -78,12 +78,19 @@ export function buildMatchPrep(opts: {
   siteNames: Record<string, Record<string, string>>;
   teamName: (id: string) => string;
   playerName: (id: string) => string;
+  games?: Set<string>;
   maps?: number;
 }): MatchPrepModel {
   const { index, themId, usId, baselines, teamName, playerName } = opts;
   const themName = teamName(themId);
   const count: Record<string, number> = {};
-  for (const s of opts.them) for (const g of s.games) count[g.map] = (count[g.map] ?? 0) + 1;
+  const themMatches = opts.them.filter((s) => !opts.games || s.games.some((g) => opts.games!.has(g.id)));
+  for (const s of themMatches) {
+    for (const g of s.games) {
+      if (opts.games && !opts.games.has(g.id)) continue;
+      count[g.map] = (count[g.map] ?? 0) + 1;
+    }
+  }
   const top = Object.entries(count)
     .filter(([m]) => index.maps[m])
     .sort((a, b) => b[1] - a[1])
@@ -94,7 +101,7 @@ export function buildMatchPrep(opts: {
     const info = index.maps[map];
     const ctx: PlaceContext = { sites: info.sites, spawn: info.spawn, siteNames: opts.siteNames[map] ?? {} };
     const side = (s: Side): SidePrep & { evidence: (Evidence & { why: string })[] } => {
-      const r = collectRounds(opts.them, themId, { map, side: s });
+      const r = collectRounds(themMatches, themId, { map, side: s, games: opts.games });
       rounds += r.length;
       const op = operatorProfile(r, themId);
       const placeable = utilitySpots(r, themId, { categories: ['placeable'] });
@@ -118,7 +125,7 @@ export function buildMatchPrep(opts: {
     const ours: HabitView[] = [];
     let oursRounds = 0;
     for (const s of ['defender', 'attacker'] as Side[]) {
-      const r = collectRounds(opts.us, usId, { map, side: s });
+      const r = collectRounds(opts.us, usId, { map, side: s, games: opts.games });
       oursRounds += r.length;
       if (r.length < 12) continue;
       const op = operatorProfile(r, usId);
@@ -129,7 +136,7 @@ export function buildMatchPrep(opts: {
     return { map, games, defence, attack, ours, oursRounds, vod: vodList([...defEvidence, ...atkEvidence], teamName) };
   });
 
-  return { us: teamName(usId), them: themName, rounds, matches: opts.them.length, maps };
+  return { us: teamName(usId), them: themName, rounds, matches: themMatches.length, maps };
 }
 
 /** The most recent moments behind the top findings: newest first, one per match before a second from the same match. */

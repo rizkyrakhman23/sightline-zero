@@ -19,6 +19,7 @@ import { antiStratFindings, describePlace, operatorFindings, titleCase, utilityF
 import { habits, type Baselines } from './engine/predictability';
 import { openings, operatorEarlyDeath, plantSites } from './engine/antistrat';
 import { buildMatchPrep, habitViews, type HabitView, type MatchPrepModel } from './engine/matchprep';
+import { gamesOnPatches, patchesOf } from './engine/patches';
 import { FindingList, HabitRow, Section } from './components/Findings';
 import { CounterTab, HabitsTab } from './components/CounterTab';
 import { MatchPrepView } from './components/MatchPrep';
@@ -72,6 +73,7 @@ export function App() {
   const [fullBuy, setFullBuy] = useState(false);
   const [pistolRounds, setPistolRounds] = useState(false);
   const [recent, setRecent] = useState<'all' | '2026'>('all');
+  const [patch, setPatch] = useState('');
   const [tab, setTab] = useState<Tab>('prep');
   const [lens, setLens] = useState<Lens>('placeable');
   const [selected, setSelected] = useState<string | null>(null);
@@ -102,6 +104,14 @@ export function App() {
   const teamName = (id: string) => index?.teams.find((t) => t.id === id)?.name ?? id;
   const playerName = (id: string) => index?.players[id]?.name ?? id;
 
+  const teamPatches = useMemo(() => (index ? patchesOf(index, teamId) : []), [index, teamId]);
+  const patchGameIds = useMemo(() => {
+    if (!index || !patch) return undefined;
+    const selectedIndex = teamPatches.findIndex((entry) => entry.patch === patch);
+    if (selectedIndex < 0) return undefined;
+    return gamesOnPatches(index, teamPatches.slice(0, selectedIndex + 1).map((entry) => entry.patch));
+  }, [index, teamPatches, patch]);
+
   const teamSeries = useMemo(
     () =>
       (index?.series ?? []).filter(
@@ -127,25 +137,32 @@ export function App() {
 
   const maps = useMemo(() => {
     const count: Record<string, number> = {};
-    for (const s of teamSeries) for (const g of s.games) count[g.map] = (count[g.map] ?? 0) + 1;
+    for (const s of teamSeries) {
+      for (const g of s.games) {
+        if (patchGameIds && !patchGameIds.has(g.id)) continue;
+        count[g.map] = (count[g.map] ?? 0) + 1;
+      }
+    }
     return Object.entries(count).sort((a, b) => b[1] - a[1]);
-  }, [teamSeries]);
+  }, [teamSeries, patchGameIds]);
 
   useEffect(() => {
     if (maps.length && !maps.some(([m]) => m === map)) setMap(maps[0][0]);
   }, [maps, map]);
 
-  useEffect(() => setSelected(null), [teamId, map, side, lens, fullBuy, pistolRounds, recent, tab]);
+  useEffect(() => setPatch(''), [teamId]);
+  useEffect(() => setSelected(null), [teamId, map, side, lens, fullBuy, pistolRounds, recent, patch, tab]);
 
   const rounds = useMemo(
     () =>
       collectRounds(files, teamId, {
         map,
         side: side === 'both' ? undefined : side,
+        games: patchGameIds,
         minLoadout: fullBuy ? FULL_BUY : undefined,
         rounds: pistolRounds ? PISTOL_ROUNDS : undefined
       }),
-    [files, teamId, map, side, fullBuy, pistolRounds]
+    [files, teamId, map, side, patchGameIds, fullBuy, pistolRounds]
   );
   const spots = useMemo(() => utilitySpots(rounds, teamId, { categories: LENS[lens].cats }), [rounds, teamId, lens]);
   const op = useMemo(() => operatorProfile(rounds, teamId), [rounds, teamId]);
@@ -157,6 +174,7 @@ export function App() {
   const sideArg = side === 'both' ? undefined : side;
   const tName = teamName(teamId);
   const evidenceFileName = `sightline-${tName}-${titleCase(map)}`.toLowerCase().replace(/\s+/g, '-') + '.csv';
+  const filterLabel = `${fullBuy ? ', full buys only' : pistolRounds ? ', pistol rounds only' : ''}${patch ? `, patch ${patch} and newer` : ''}`;
   const counters = antiStratFindings(tName, sideArg, rounds, teamId, op, placeable, ctx, playerName);
   const habitList: HabitView[] = (sideArg ? [sideArg] : (['defender', 'attacker'] as Side[])).flatMap((s) => {
     const r = sideArg ? rounds : rounds.filter((x) => x.side === s);
@@ -236,6 +254,14 @@ export function App() {
               <button className={`chip ${recent === '2026' ? 'chip-on' : ''}`} onClick={() => setRecent('2026')}>2026 only</button>
             </div>
           </Field>
+          <Field label="Patch">
+            <select className="sel" value={patch} onChange={(e) => setPatch(e.target.value)}>
+              <option value="">All patches</option>
+              {teamPatches.map((entry) => (
+                <option key={entry.patch} value={entry.patch}>{entry.patch} ({entry.games} maps)</option>
+              ))}
+            </select>
+          </Field>
           <label className="flex items-center gap-2 pb-1.5 text-sm text-slate-300">
             <input type="checkbox" checked={fullBuy} onChange={(e) => {
               const enabled = e.target.checked;
@@ -256,7 +282,7 @@ export function App() {
 
         <section className="flex flex-wrap items-center gap-2 text-sm">
           <span className="rounded-md bg-slate-800 px-2 py-1 text-slate-200">
-            Sample: <b>{rounds.length}</b> rounds · {games} maps · {matches} matches
+            Sample: <b>{rounds.length}</b> rounds · {games} maps · {matches} matches{filterLabel}
           </span>
           {loaded.done < loaded.total && (
             <span className="text-slate-400">
@@ -277,7 +303,7 @@ export function App() {
         </section>
 
         {tab === 'prep' ? (
-          <MatchPrepTab index={index} source={source} themId={teamId} them={files} loading={loaded.done < loaded.total} baselines={baselines} siteNames={siteNames} teamName={teamName} playerName={playerName} />
+          <MatchPrepTab index={index} source={source} themId={teamId} them={files} games={patchGameIds} loading={loaded.done < loaded.total} baselines={baselines} siteNames={siteNames} teamName={teamName} playerName={playerName} />
         ) : !info ? (
           <Splash text="No map outline for this map yet." />
         ) : tab === 'counter' ? (
@@ -314,7 +340,7 @@ export function App() {
         ) : (
           <ReportTab
             title={`${tName} on ${titleCase(map)}${sideArg ? ` (${sideArg === 'defender' ? 'defence' : 'attack'})` : ''}`}
-            sample={`${rounds.length} rounds, ${games} maps, ${matches} matches${fullBuy ? ', full buys only' : pistolRounds ? ', pistol rounds only' : ''}`}
+            sample={`${rounds.length} rounds, ${games} maps, ${matches} matches${filterLabel}`}
             utility={utilityFindings(tName, map, sideArg, utilitySpots(rounds, teamId, { categories: ['placeable'] }), ctx, playerName)}
             recon={utilityFindings(tName, map, sideArg, utilitySpots(rounds, teamId, { categories: ['recon'] }), ctx, playerName, 3)}
             operator={operatorFindings(tName, map, sideArg, op, ctx, playerName)}
@@ -573,6 +599,7 @@ function MatchPrepTab(props: {
   source: DataSource;
   themId: string;
   them: SeriesFile[];
+  games: Set<string> | undefined;
   loading: boolean;
   baselines: Baselines | null;
   siteNames: Record<string, Record<string, string>>;
@@ -600,9 +627,9 @@ function MatchPrepTab(props: {
   const built = useMemo((): { model: MatchPrepModel; ms: number } | null => {
     if (!us || props.loading || !props.them.length) return null;
     const t0 = performance.now();
-    const model = buildMatchPrep({ index, themId, usId, them: props.them, us, baselines: props.baselines, siteNames: props.siteNames, teamName: props.teamName, playerName: props.playerName });
+    const model = buildMatchPrep({ index, themId, usId, them: props.them, us, games: props.games, baselines: props.baselines, siteNames: props.siteNames, teamName: props.teamName, playerName: props.playerName });
     return { model, ms: performance.now() - t0 };
-  }, [us, props.loading, props.them, index, themId, usId, props.baselines, props.siteNames]);
+  }, [us, props.loading, props.them, props.games, index, themId, usId, props.baselines, props.siteNames]);
 
   return (
     <div className="space-y-3">

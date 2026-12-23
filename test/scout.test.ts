@@ -1,7 +1,7 @@
 // Unit tests with a tiny hand-made fixture. The fixture is NOT GRID data; it only exercises the math.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { Round, SeriesFile } from '../src/data/types.ts';
+import type { DataIndex, Round, SeriesFile } from '../src/data/types.ts';
 import {
   clockLabel,
   clusterEvidence,
@@ -13,6 +13,7 @@ import {
 import { describePlace, operatorFindings, utilityFindings } from '../src/engine/report.ts';
 import { abilityName, castSpotIsPlacement } from '../src/engine/abilities.ts';
 import { evidenceToCsv } from '../src/engine/evidenceCsv.ts';
+import { gamesOnPatches, patchesOf } from '../src/engine/patches.ts';
 
 const T = 'team-a';
 const O = 'team-b';
@@ -54,6 +55,23 @@ const fixture: SeriesFile = {
   }]
 };
 
+const patchFixture: DataIndex = {
+  series: [{
+    id: 'patch-series', event: 'Fixture Cup', stage: 'Groups', date: '2026-01-01T00:00:00Z',
+    teams: { [T]: 'Team A', [O]: 'Team B' },
+    games: [
+      { id: 'patch-9', map: 'lotus', patch: '12.9', rounds: 5, teams: [T, O], score: {} },
+      { id: 'patch-11', map: 'lotus', patch: '12.11', rounds: 5, teams: [T, O], score: {} },
+      { id: 'patch-null', map: 'lotus', patch: null, rounds: 5, teams: [T], score: {} },
+      { id: 'opponent-patch', map: 'lotus', patch: '13.1', rounds: 5, teams: [O], score: {} }
+    ]
+  }],
+  teams: [],
+  players: {},
+  abilities: {},
+  maps: {}
+};
+
 test('collectRounds keeps the scouted side and opponent', () => {
   const all = collectRounds([fixture], T);
   assert.equal(all.length, 5);
@@ -64,6 +82,20 @@ test('collectRounds keeps the scouted side and opponent', () => {
   const pistol = collectRounds([fixture], T, { rounds: [1] });
   assert.equal(pistol.length, 1);
   assert.equal(pistol[0].round.n, 1);
+  const secondGame = { ...fixture.games[0], id: 'g2' };
+  const twoGames = { ...fixture, games: [fixture.games[0], secondGame] };
+  assert.equal(collectRounds([twoGames], T).length, 10);
+  assert.equal(collectRounds([twoGames], T, { games: new Set(['g1']) }).length, 5);
+  assert.equal(collectRounds([twoGames], T, { games: new Set() }).length, 0);
+});
+
+test('patch helpers count team games and sort numeric versions newest first', () => {
+  assert.deepEqual(patchesOf(patchFixture, T), [
+    { patch: '12.11', games: 1 },
+    { patch: '12.9', games: 1 }
+  ]);
+  assert.deepEqual([...gamesOnPatches(patchFixture, ['12.11'])], ['patch-11']);
+  assert.deepEqual([...gamesOnPatches(patchFixture, [])], []);
 });
 
 test('evidence exports as escaped CSV with displayed names and times', () => {
