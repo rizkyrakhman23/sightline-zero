@@ -1,26 +1,26 @@
-import type { ScoutRound, Side } from '../data/types';
-import { openings, operatorEarlyDeath, plantSites, share } from '../engine/antistrat';
+import type { Side } from '../data/types';
+import { share, type OpeningStats, type PlantSiteStat, type Rate } from '../engine/antistrat';
 import type { HabitView } from '../engine/matchprep';
 import { siteLabel, type PlaceContext } from '../engine/report';
-import { pct, type Finding, type OperatorProfile } from '../engine/scout';
+import { pct, type Finding } from '../engine/scout';
 import { FindingList, HabitRow } from './Findings';
 
 const frac = (hits: number, n: number) => (n ? `${hits}/${n} (${pct(hits / n)})` : '–');
 
 export function CounterTab(props: {
   team: string;
-  teamId: string;
   side: Side | undefined;
-  rounds: ScoutRound[];
-  op: OperatorProfile;
+  rounds: number;
+  plants: { planted: number; noPlant: Rate; bySite: PlantSiteStat[] };
+  openings: OpeningStats;
+  opTrade: { died: Rate; survived: Rate };
   ctx: PlaceContext;
   findings: Finding[];
   playerName: (id: string) => string;
 }) {
-  const { team, side, rounds, ctx } = props;
-  const plants = plantSites(rounds, ctx.sites);
-  const o = openings(rounds, props.teamId);
-  const t = operatorEarlyDeath(props.op, rounds, props.teamId, 20);
+  const { team, side, rounds, ctx, plants } = props;
+  const o = props.openings;
+  const t = props.opTrade;
   return (
     <div className="grid gap-4 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
       <div className="space-y-3">
@@ -41,7 +41,7 @@ export function CounterTab(props: {
           <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3">
             <div className="mb-1 font-semibold">After the plant</div>
             <div className="mb-2 text-xs text-slate-400">
-              {side === 'defender' ? `Won by ${team} = retake succeeded.` : `Won by ${team} = post-plant held.`} {plants.planted} of {rounds.length} rounds had a plant.
+              {side === 'defender' ? `Won by ${team} = retake succeeded.` : `Won by ${team} = post-plant held.`} {plants.planted} of {rounds} rounds had a plant.
             </div>
             <table className="w-full text-xs text-slate-300">
               <thead className="text-slate-500">
@@ -107,7 +107,7 @@ export function CounterTab(props: {
   );
 }
 
-function mergeOpeners(o: ReturnType<typeof openings>) {
+function mergeOpeners(o: OpeningStats) {
   const m = new Map<string, { player: string; kills: number; killWon: number; deaths: number; deathWon: number }>();
   const get = (p: string) => m.get(p) ?? m.set(p, { player: p, kills: 0, killWon: 0, deaths: 0, deathWon: 0 }).get(p)!;
   for (const k of o.firstKills) Object.assign(get(k.player), { kills: k.kills, killWon: k.won });

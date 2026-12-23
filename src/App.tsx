@@ -17,6 +17,7 @@ import {
 } from './engine/scout';
 import { antiStratFindings, describePlace, operatorFindings, titleCase, utilityFindings, type PlaceContext } from './engine/report';
 import { habits, type Baselines } from './engine/predictability';
+import { openings, operatorEarlyDeath, plantSites } from './engine/antistrat';
 import { buildMatchPrep, habitViews, type HabitView, type MatchPrepModel } from './engine/matchprep';
 import { FindingList, HabitRow, Section } from './components/Findings';
 import { CounterTab, HabitsTab } from './components/CounterTab';
@@ -280,7 +281,17 @@ export function App() {
         ) : !info ? (
           <Splash text="No map outline for this map yet." />
         ) : tab === 'counter' ? (
-          <CounterTab team={tName} teamId={teamId} side={sideArg} rounds={rounds} op={op} ctx={ctx} findings={counters} playerName={playerName} />
+          <CounterTab
+            team={tName}
+            side={sideArg}
+            rounds={rounds.length}
+            plants={plantSites(rounds, ctx.sites)}
+            openings={openings(rounds, teamId)}
+            opTrade={operatorEarlyDeath(op, rounds, teamId, 20)}
+            ctx={ctx}
+            findings={counters}
+            playerName={playerName}
+          />
         ) : tab === 'habits' ? (
           <HabitsTab team={tName} list={habitList} hasBaselines={!!baselines} />
         ) : tab === 'utility' ? (

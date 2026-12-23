@@ -19,6 +19,8 @@ export interface MapDot {
   hollow?: boolean;
   /** aim yaw in degrees, drawn as a short tick */
   yaw?: number | null;
+  /** dot radius in pixels, default 3.2 */
+  size?: number;
 }
 
 interface Props {
@@ -128,7 +130,7 @@ export function MapView({ info, markers = [], dots = [], selected, siteNames = {
         ctx.stroke();
       }
       ctx.beginPath();
-      ctx.arc(x, y, 3.2, 0, Math.PI * 2);
+      ctx.arc(x, y, d.size ?? 3.2, 0, Math.PI * 2);
       if (d.hollow) {
         ctx.strokeStyle = d.color;
         ctx.lineWidth = 1.4;
