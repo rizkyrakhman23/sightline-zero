@@ -10,6 +10,7 @@ import {
   collectRounds,
   operatorProfile,
   pct,
+  PISTOL_ROUNDS,
   utilitySpots,
   type Finding,
   type UtilitySpot
@@ -62,6 +63,7 @@ export function App() {
   const [map, setMap] = useState<string>('');
   const [side, setSide] = useState<SideChoice>('defender');
   const [fullBuy, setFullBuy] = useState(false);
+  const [pistolRounds, setPistolRounds] = useState(false);
   const [recent, setRecent] = useState<'all' | '2026'>('all');
   const [tab, setTab] = useState<Tab>('utility');
   const [lens, setLens] = useState<Lens>('placeable');
@@ -125,16 +127,17 @@ export function App() {
     if (maps.length && !maps.some(([m]) => m === map)) setMap(maps[0][0]);
   }, [maps, map]);
 
-  useEffect(() => setSelected(null), [teamId, map, side, lens, fullBuy, recent, tab]);
+  useEffect(() => setSelected(null), [teamId, map, side, lens, fullBuy, pistolRounds, recent, tab]);
 
   const rounds = useMemo(
     () =>
       collectRounds(files, teamId, {
         map,
         side: side === 'both' ? undefined : side,
-        minLoadout: fullBuy ? FULL_BUY : undefined
+        minLoadout: fullBuy ? FULL_BUY : undefined,
+        rounds: pistolRounds ? PISTOL_ROUNDS : undefined
       }),
-    [files, teamId, map, side, fullBuy]
+    [files, teamId, map, side, fullBuy, pistolRounds]
   );
   const spots = useMemo(() => utilitySpots(rounds, teamId, { categories: LENS[lens].cats }), [rounds, teamId, lens]);
   const op = useMemo(() => operatorProfile(rounds, teamId), [rounds, teamId]);
@@ -144,6 +147,7 @@ export function App() {
   const ctx: PlaceContext = { sites: info?.sites ?? [], spawn: info?.spawn ?? {}, siteNames: names };
   const sideArg = side === 'both' ? undefined : side;
   const tName = teamName(teamId);
+  const evidenceFileName = `sightline-${tName}-${titleCase(map)}`.toLowerCase().replace(/\s+/g, '-') + '.csv';
   const games = new Set(rounds.map((r) => r.gameId)).size;
   const matches = new Set(rounds.map((r) => r.seriesId)).size;
 
@@ -217,8 +221,20 @@ export function App() {
             </div>
           </Field>
           <label className="flex items-center gap-2 pb-1.5 text-sm text-slate-300">
-            <input type="checkbox" checked={fullBuy} onChange={(e) => setFullBuy(e.target.checked)} />
+            <input type="checkbox" checked={fullBuy} onChange={(e) => {
+              const enabled = e.target.checked;
+              setFullBuy(enabled);
+              if (enabled) setPistolRounds(false);
+            }} />
             Full buys only
+          </label>
+          <label className="flex items-center gap-2 pb-1.5 text-sm text-slate-300">
+            <input type="checkbox" checked={pistolRounds} onChange={(e) => {
+              const enabled = e.target.checked;
+              setPistolRounds(enabled);
+              if (enabled) setFullBuy(false);
+            }} />
+            Pistol rounds only
           </label>
         </section>
 
@@ -256,13 +272,14 @@ export function App() {
             setSiteName={setSiteName}
             teamName={teamName}
             playerName={playerName}
+            evidenceFileName={evidenceFileName}
           />
         ) : tab === 'operator' ? (
-          <OperatorTab info={info} op={op} ctx={ctx} names={names} teamName={teamName} playerName={playerName} findings={operatorFindings(tName, map, sideArg, op, ctx, playerName)} />
+          <OperatorTab info={info} op={op} ctx={ctx} names={names} teamName={teamName} playerName={playerName} evidenceFileName={evidenceFileName} findings={operatorFindings(tName, map, sideArg, op, ctx, playerName)} />
         ) : (
           <ReportTab
             title={`${tName} on ${titleCase(map)}${sideArg ? ` (${sideArg === 'defender' ? 'defence' : 'attack'})` : ''}`}
-            sample={`${rounds.length} rounds, ${games} maps, ${matches} matches${fullBuy ? ', full buys only' : ''}`}
+            sample={`${rounds.length} rounds, ${games} maps, ${matches} matches${fullBuy ? ', full buys only' : pistolRounds ? ', pistol rounds only' : ''}`}
             utility={utilityFindings(tName, map, sideArg, utilitySpots(rounds, teamId, { categories: ['placeable'] }), ctx, playerName)}
             recon={utilityFindings(tName, map, sideArg, utilitySpots(rounds, teamId, { categories: ['recon'] }), ctx, playerName, 3)}
             operator={operatorFindings(tName, map, sideArg, op, ctx, playerName)}
@@ -291,6 +308,7 @@ function UtilityTab(props: {
   setSiteName: (id: string, v: string) => void;
   teamName: (id: string) => string;
   playerName: (id: string) => string;
+  evidenceFileName: string;
 }) {
   const { info, spots, lens, selected, ctx } = props;
   const top = spots.slice(0, 10);
@@ -355,6 +373,7 @@ function UtilityTab(props: {
             items={sel.cluster.items}
             teamName={props.teamName}
             playerName={props.playerName}
+            fileName={props.evidenceFileName}
           />
         )}
       </div>
@@ -369,6 +388,7 @@ function OperatorTab(props: {
   names: Record<string, string>;
   teamName: (id: string) => string;
   playerName: (id: string) => string;
+  evidenceFileName: string;
   findings: Finding[];
 }) {
   const { op, info } = props;
@@ -435,7 +455,7 @@ function OperatorTab(props: {
           </table>
         </div>
         <FindingList findings={props.findings} />
-        {shown.length > 0 && <EvidenceList title="Operator fights" items={shown} teamName={props.teamName} playerName={props.playerName} />}
+        {shown.length > 0 && <EvidenceList title="Operator fights" items={shown} fileName={props.evidenceFileName} teamName={props.teamName} playerName={props.playerName} />}
       </div>
     </div>
   );

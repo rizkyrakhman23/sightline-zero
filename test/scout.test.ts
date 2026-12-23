@@ -12,6 +12,7 @@ import {
 } from '../src/engine/scout.ts';
 import { describePlace, operatorFindings, utilityFindings } from '../src/engine/report.ts';
 import { abilityName, castSpotIsPlacement } from '../src/engine/abilities.ts';
+import { evidenceToCsv } from '../src/engine/evidenceCsv.ts';
 
 const T = 'team-a';
 const O = 'team-b';
@@ -60,6 +61,18 @@ test('collectRounds keeps the scouted side and opponent', () => {
   assert.equal(def.length, 4);
   assert.equal(def[0].opponent, O);
   assert.equal(collectRounds([fixture], T, { map: 'pearl' }).length, 0);
+  const pistol = collectRounds([fixture], T, { rounds: [1] });
+  assert.equal(pistol.length, 1);
+  assert.equal(pistol[0].round.n, 1);
+});
+
+test('evidence exports as escaped CSV with displayed names and times', () => {
+  const item: Evidence = {
+    seriesId: 's', gameId: 'g', map: 'lotus', date: '2026-01-01T00:00:00Z', event: 'Fixture Cup',
+    opponent: O, side: 'defender', round: 1, t: -3, at: 0, player: 'a1', won: true, pos: [0, 0]
+  };
+  const csv = evidenceToCsv([item], () => 'Team, "B"', () => 'Wire\nPlayer');
+  assert.equal(csv, 'date,opponent,map,round,side,round clock,player,UTC time,result\n2026-01-01,"Team, ""B""",lotus,1,defender,buy phase,"Wire\nPlayer",00:00:00,won');
 });
 
 test('a trapwire set at the same spot in 3 of 4 defence rounds is a 75% tendency', () => {

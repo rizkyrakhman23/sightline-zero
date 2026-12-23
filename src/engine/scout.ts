@@ -8,11 +8,14 @@ export interface RoundFilter {
   map?: string;
   side?: Side;
   opponents?: string[];
+  rounds?: number[];
   /** ISO date; rounds from series scheduled before it are dropped */
   since?: string;
   /** only rounds where the scouted team spent at least this much on loadout */
   minLoadout?: number;
 }
+
+export const PISTOL_ROUNDS = [1, 13];
 
 /** Every round the team played in the given series, seen from its side. */
 export function collectRounds(series: SeriesFile[], teamId: string, filter: RoundFilter = {}): ScoutRound[] {
@@ -23,6 +26,7 @@ export function collectRounds(series: SeriesFile[], teamId: string, filter: Roun
     for (const g of s.games) {
       if (filter.map && g.map !== filter.map) continue;
       for (const r of g.rounds) {
+        if (filter.rounds && !filter.rounds.includes(r.n)) continue;
         const side = r.sides[teamId];
         if (!side) continue;
         if (filter.side && side !== filter.side) continue;
