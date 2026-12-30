@@ -32,6 +32,42 @@ Review found one bug, in task 02. Junie built "this patch and newer" from the pa
 prep dropped Cloud9 maps on a newer patch the opponent never played. The fix is a separate commit,
 `Review fix: "and newer" counts every patch in the index`, with a test for that case.
 
+## Four real moments
+
+Everything below can be checked in the briefs, the transcripts and the git history linked above.
+
+**1. The brief format that worked.** Each brief has four parts: why a coach wants it, what to build (file, function
+name and signature), which tests to add on hand-made fixtures, and "done when" (`npm run test:unit` and `npx tsc -b`
+pass, nothing under `derived/` changes). Task 03 is 27 lines. Junie finished it in about 8 minutes, and review found
+nothing to fix.
+
+**2. Things Junie got right that the brief did not ask for.**
+- Task 02: the brief never mentioned match prep. Junie found that match prep loads its own rounds and applied the patch
+  cutoff to both teams there too, so the one-page prep and the scouting tabs count the same games.
+- Task 03: Junie counted the agent chips before the agent filter is applied, so picking Viper does not make the other
+  chips vanish. It also added a test that an agent played by the *other* team cannot satisfy the filter.
+- In tasks 01 and 02 it saw that `tsc` had rewritten `tsconfig.tsbuildinfo` and restored it, so the change held only the feature.
+
+**3. The bug review caught, and why it was partly our fault.** The task 02 brief told Junie to list "the patches the
+team played" and to filter on "the selected patch and every newer one". Junie did exactly that. The problem showed up
+only in the running app: match prep for Cloud9 vs NRG on "11.00 and newer" lost Cloud9 maps played on a patch NRG never
+played. The fix (`gamesFromPatch`) compares against every patch in the index, with a test for the case. Lesson for the
+next brief: say which list "newer" is measured against.
+
+**4. What we rejected, and why.**
+- Version 1's hand-written `GRID_SAMPLE` matches. A scouting tool on made-up rounds cannot show a coach anything true,
+  so version 2 reads only the official GRID files.
+- An old line in this file saying Junie built version 1. There was no record of it, so it was removed.
+- Answering "used extensively" for Junie on the submission form. Junie did three tasks and Claude Code wrote most of
+  the code, so the answer is "Yes, briefly".
+- Hosting `derived/` for the live demo. The GRID license does not allow it. The hosted demo holds aggregate results
+  only, and `test/demo.test.ts` fails the build if a per-round row or a UTC timestamp gets into it.
+
+## What did not work
+
+The Junie command-line tool was not signed in on this machine, so every Junie task ran in the WebStorm panel, typed in
+by hand. JetBrains Air was not used.
+
 ## Claude Code (Anthropic)
 
 Wrote most of version 2: the GRID pipeline (`pipeline/`), the scouting engine (`src/engine/scout.ts`,
